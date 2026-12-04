@@ -3,7 +3,9 @@
 import { useEffect, useState, useCallback } from 'react';
 import { StatsCardSkeleton } from '@/components/skeleton';
 import { MetricsSummary } from '@/lib/types';
-import { apiFetch } from '@/lib/api';
+import { apiFetch, responseError } from '@/lib/api';
+import { useLatestRequest } from '@/hooks/use-latest-request';
+import { RefreshStatus } from '@/components/refresh-status';
 import { useAutoRefresh } from '@/hooks/use-auto-refresh';
 import { formatDuration } from '@/lib/format';
 
@@ -12,21 +14,27 @@ export default function MetricsPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const { begin, lastUpdated } = useLatestRequest();
   const fetchMetrics = useCallback(async () => {
+    const request = begin();
     try {
       setLoading(true);
-      const res = await apiFetch('/api/metrics/summary');
+      const res = await apiFetch('/api/metrics/summary', { signal: request.signal });
       if (!res.ok) {
-        throw new Error(`Failed to fetch metrics: ${res.statusText}`);
+        throw await responseError(res);
       }
-      setMetrics(await res.json());
+      const data = await res.json();
+      if (!request.current()) return;
+      setMetrics(data);
       setError(null);
+      request.finish();
     } catch (err) {
+      if (!request.current()) return;
       setError(err instanceof Error ? err.message : 'Failed to load metrics');
     } finally {
-      setLoading(false);
+      if (request.current()) setLoading(false);
     }
-  }, []);
+  }, [begin, ]);
 
   useAutoRefresh(fetchMetrics, 15000);
 
@@ -57,6 +65,8 @@ export default function MetricsPage() {
           {loading ? 'Loading...' : 'Refresh'}
         </button>
       </div>
+
+      <RefreshStatus at={lastUpdated} loading={loading} />
 
       {error && (
         <div className="mb-4 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-md p-3 text-sm text-red-800 dark:text-red-300">

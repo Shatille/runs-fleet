@@ -26,6 +26,8 @@ linters:
       min-len: 2
       min-occurrences: 3
   exclusions:
+    paths:
+      - pkg/admin/ui/node_modules
     rules:
       - path: _test\.go
         linters:

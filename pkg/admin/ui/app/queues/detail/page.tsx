@@ -4,7 +4,7 @@ import { Suspense, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { DetailSkeleton } from '@/components/skeleton';
 import { QueueStatus } from '@/lib/types';
-import { apiFetch } from '@/lib/api';
+import { apiFetch, responseError } from '@/lib/api';
 import { formatDuration } from '@/lib/format';
 
 export default function QueueDetailPage() {
@@ -40,7 +40,7 @@ function QueueDetailView() {
           return;
         }
         if (!res.ok) {
-          throw new Error(`Failed to fetch queue: ${res.statusText}`);
+          throw await responseError(res);
         }
         const data = await res.json();
         if (cancelled) return;
@@ -84,7 +84,7 @@ function QueueDetailView() {
 
       <div className="flex items-center gap-4 mb-6">
         <h1 className="text-2xl font-bold text-gray-900 dark:text-gray-100 capitalize">{queue.name}</h1>
-        {queue.dlq_messages > 0 && (
+        {(queue.dlq_messages ?? 0) > 0 && (
           <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-100 dark:bg-red-900/50 text-red-800 dark:text-red-300">
             {queue.dlq_messages} in DLQ
           </span>
@@ -95,7 +95,7 @@ function QueueDetailView() {
         <StatCard label="Visible" value={queue.messages_visible} highlight={queue.messages_visible > 0} />
         <StatCard label="In Flight" value={queue.messages_in_flight} highlight={queue.messages_in_flight > 0} />
         <StatCard label="Delayed" value={queue.messages_delayed} />
-        <StatCard label="In DLQ" value={queue.dlq_messages} highlight={queue.dlq_messages > 0} />
+        <StatCard label="In DLQ" value={queue.dlq_messages ?? "Unavailable"} highlight={(queue.dlq_messages ?? 0) > 0} />
         <StatCardText label="Oldest Message" value={queue.oldest_message_age_seconds ? formatDuration(queue.oldest_message_age_seconds) : '-'} />
       </div>
 
@@ -112,7 +112,7 @@ function QueueDetailView() {
   );
 }
 
-function StatCard({ label, value, highlight }: { label: string; value: number; highlight?: boolean }) {
+function StatCard({ label, value, highlight }: { label: string; value: number | string; highlight?: boolean }) {
   return (
     <div className="bg-white dark:bg-gray-800 rounded-lg border dark:border-gray-700 p-4">
       <div className="text-sm font-medium text-gray-500 dark:text-gray-400">{label}</div>

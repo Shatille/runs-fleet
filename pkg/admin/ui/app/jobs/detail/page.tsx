@@ -6,7 +6,7 @@ import { DetailSkeleton } from '@/components/skeleton';
 import JobActions from '@/components/job-actions';
 import JobLogsCard from '@/components/job-logs-card';
 import { GitHubJobStatus, Job } from '@/lib/types';
-import { apiFetch } from '@/lib/api';
+import { apiFetch, responseError } from '@/lib/api';
 
 export default function JobDetailPage() {
   return (
@@ -44,7 +44,7 @@ function JobDetail() {
         return;
       }
       if (!res.ok) {
-        throw new Error(`Failed to fetch job: ${res.statusText}`);
+        throw await responseError(res);
       }
       const data = await res.json();
       setJob(data);

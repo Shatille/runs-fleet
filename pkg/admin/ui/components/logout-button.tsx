@@ -25,7 +25,7 @@ export default function LogoutButton() {
       toast('error', 'Logout request failed; please try again');
     }
     if (succeeded) {
-      window.location.href = '/admin/';
+      window.location.reload();
     }
   }
 

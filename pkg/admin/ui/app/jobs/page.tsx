@@ -8,7 +8,9 @@ import { TableSkeleton, StatsCardSkeleton } from '@/components/skeleton';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { useToast } from '@/components/toast';
 import { Job, JobStats } from '@/lib/types';
-import { apiFetch } from '@/lib/api';
+import { apiFetch, responseError } from '@/lib/api';
+import { useLatestRequest } from '@/hooks/use-latest-request';
+import { RefreshStatus } from '@/components/refresh-status';
 import { useAutoRefresh } from '@/hooks/use-auto-refresh';
 
 interface CleanupResult {
@@ -57,6 +59,9 @@ export default function JobsPage() {
   const [poolFilter, setPoolFilter] = useState<string>('');
   const [offset, setOffset] = useState(0);
   const limit = 50;
+  const [sort, setSort] = useState({ field: 'created_at', direction: 'desc' });
+  const [statsError, setStatsError] = useState<string | null>(null);
+  const { begin: beginStats } = useLatestRequest();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -74,44 +79,56 @@ export default function JobsPage() {
   const [traceURL, setTraceURL] = useState<string>('');
   const { toast } = useToast();
 
+  const { begin, lastUpdated } = useLatestRequest();
   const fetchJobs = useCallback(async () => {
+    const request = begin();
     try {
       setLoading(true);
       const params = new URLSearchParams();
       params.set('limit', String(limit));
       params.set('offset', String(offset));
-      if (statusFilter) params.set('status', statusFilter);
+      if (statusFilter.startsWith('group:')) params.set('group', statusFilter.slice(6));
+      else if (statusFilter) params.set('status', statusFilter);
+      if (debouncedSearch) params.set('search', debouncedSearch);
+      params.set('sort', sort.field);
+      params.set('order', sort.direction);
       if (poolFilter) params.set('pool', poolFilter);
 
-      const res = await apiFetch(`/api/jobs?${params}`);
+      const res = await apiFetch(`/api/jobs?${params}`, { signal: request.signal });
       if (!res.ok) {
-        throw new Error(`Failed to fetch jobs: ${res.statusText}`);
+        throw await responseError(res);
       }
       const data = await res.json();
+      if (!request.current()) return;
       setJobs(data.jobs || []);
       setTotal(data.total || 0);
       setError(null);
+      request.finish();
     } catch (err) {
+      if (!request.current()) return;
       setError(err instanceof Error ? err.message : 'Failed to load jobs');
     } finally {
-      setLoading(false);
+      if (request.current()) setLoading(false);
     }
-  }, [offset, statusFilter, poolFilter]);
+  }, [begin, offset, statusFilter, poolFilter, debouncedSearch, sort]);
 
   const fetchStats = useCallback(async () => {
+    const request = beginStats();
     try {
-      const res = await apiFetch('/api/jobs/stats');
-      if (res.ok) {
-        const data = await res.json();
-        setStats(data);
-      }
-    } catch {
-      // Stats fetch failure is non-critical
+      const res = await apiFetch('/api/jobs/stats', { signal: request.signal });
+      if (!res.ok) throw await responseError(res);
+      const data = await res.json();
+      if (!request.current()) return;
+      setStats(data);
+      setStatsError(null);
+    } catch (err) {
+      if (request.current()) setStatsError(err instanceof Error ? err.message : 'Job summary unavailable');
     }
-  }, []);
+  }, [beginStats]);
+
+  useEffect(() => { void fetchJobs(); }, [fetchJobs]);
 
   useEffect(() => {
-    fetchJobs();
     fetchStats();
     apiFetch('/api/config/trace-url').then(async (res) => {
       if (res.ok) {
@@ -119,7 +136,7 @@ export default function JobsPage() {
         if (data.trace_url) setTraceURL(data.trace_url);
       }
     }).catch(() => {});
-  }, [fetchJobs, fetchStats]);
+  }, [fetchStats]);
 
   useEffect(() => {
     return () => {
@@ -129,29 +146,18 @@ export default function JobsPage() {
 
   const handleSearchChange = (value: string) => {
     setSearchQuery(value);
+    setOffset(0);
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
     searchTimerRef.current = setTimeout(() => setDebouncedSearch(value), 300);
   };
 
-  const filteredJobs = debouncedSearch
-    ? jobs.filter((job) => {
-        const q = debouncedSearch.toLowerCase();
-        return (
-          (job.repo && job.repo.toLowerCase().includes(q)) ||
-          String(job.job_id).includes(q) ||
-          (job.instance_id && job.instance_id.toLowerCase().includes(q))
-        );
-      })
-    : jobs;
-
-  const handleRefresh = useCallback(() => {
-    fetchJobs();
-    fetchStats();
+  const handleRefresh = useCallback(async () => {
+    await Promise.all([fetchJobs(), fetchStats()]);
   }, [fetchJobs, fetchStats]);
 
   const isSearchActive = searchQuery.length > 0 && searchQuery !== debouncedSearch;
   const autoRefreshCallback = useCallback(() => {
-    if (!isSearchActive) handleRefresh();
+    if (!isSearchActive) return handleRefresh();
   }, [handleRefresh, isSearchActive]);
 
   useAutoRefresh(autoRefreshCallback, 15000);
@@ -333,14 +339,17 @@ export default function JobsPage() {
         </div>
       </div>
 
+      <RefreshStatus at={lastUpdated} loading={loading} />
+
       {error && (
         <div className="mb-4 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-md p-3 text-sm text-red-800 dark:text-red-300">
           Refresh failed: {error}
         </div>
       )}
 
-      {stats ? <JobStatsCard stats={stats} /> : loading && <StatsCardSkeleton count={7} />}
+      {stats ? <><p className="mb-2 text-xs text-gray-500">Last 24 hours · all jobs</p><JobStatsCard stats={stats} /></> : loading && <StatsCardSkeleton count={7} />}
 
+      {statsError && <p role="alert" className="mb-4 text-amber-700">Job summary refresh failed: {statsError}</p>}
       <HungJobsCard onActed={handleRefresh} />
 
       <div className="mb-4 p-4 bg-white dark:bg-gray-800 rounded-lg border dark:border-gray-700">
@@ -441,12 +450,14 @@ export default function JobsPage() {
           className="rounded-md border-gray-300 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100 shadow-sm focus:border-blue-500 focus:ring-blue-500"
         >
           <option value="">All Statuses</option>
-          <option value="pending">Pending</option>
-          <option value="queued">Queued</option>
+          <option value="group:active">Active (including startup)</option>
+          <option value="group:completed">Completed / successful</option>
+          <option value="group:failed">Failed (all failure outcomes)</option>
           <option value="running">Running</option>
-          <option value="completed">Completed</option>
-          <option value="failed">Failed</option>
-          <option value="terminated">Terminated</option>
+          <option value="launched">Launched</option>
+          <option value="claiming">Claiming</option>
+          <option value="terminating">Terminating</option>
+          <option value="cancelled">Cancelled</option>
           <option value="requeued">Requeued</option>
           <option value="orphaned">Orphaned</option>
         </select>
@@ -465,13 +476,13 @@ export default function JobsPage() {
 
       {loading && jobs.length === 0 ? (
         <TableSkeleton rows={8} cols={8} />
-      ) : filteredJobs.length === 0 ? (
+      ) : jobs.length === 0 ? (
         <div className="text-center py-12 bg-white dark:bg-gray-800 rounded-lg border dark:border-gray-700">
           <p className="text-gray-500 dark:text-gray-400">{debouncedSearch ? 'No jobs match your search.' : 'No jobs found.'}</p>
         </div>
       ) : (
         <>
-          <JobsTable jobs={filteredJobs} traceURL={traceURL || undefined} onActed={handleRefresh} />
+          <JobsTable jobs={jobs} sort={sort} onSort={(field) => { setOffset(0); setSort((previous) => ({ field, direction: previous.field === field && previous.direction === "desc" ? "asc" : "desc" })); }} traceURL={traceURL || undefined} onActed={handleRefresh} />
 
           <div className="mt-4 flex justify-between items-center">
             <span className="text-sm text-gray-500 dark:text-gray-400">

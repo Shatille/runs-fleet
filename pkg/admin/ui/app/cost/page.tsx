@@ -1,12 +1,14 @@
 'use client';
 
 import { useEffect, useState, useCallback } from 'react';
+import { useLatestRequest } from '@/hooks/use-latest-request';
+import { RefreshStatus } from '@/components/refresh-status';
 import { useAutoRefresh } from '@/hooks/use-auto-refresh';
 import { CostSkeleton } from '@/components/skeleton';
 import { HelpTip } from '@/components/help-tip';
 import { CostByRepositoryTable } from '@/components/cost-by-repository-table';
 import { CostSummary, CostDaily, CostByPool, CostByRepository } from '@/lib/types';
-import { apiFetch } from '@/lib/api';
+import { apiFetch, responseError } from '@/lib/api';
 import { formatMinutes, formatPerMinute } from '@/lib/format';
 
 export default function CostPage() {
@@ -17,29 +19,27 @@ export default function CostPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const { begin, lastUpdated } = useLatestRequest();
   const fetchCost = useCallback(async () => {
-    try {
-      setLoading(true);
-      const [summaryRes, dailyRes, byPoolRes, byRepoRes] = await Promise.all([
-        apiFetch('/api/cost/summary'),
-        apiFetch('/api/cost/daily'),
-        apiFetch('/api/cost/by-pool'),
-        apiFetch('/api/cost/by-repository'),
-      ]);
-      if (!summaryRes.ok) {
-        throw new Error(`Failed to fetch cost summary: ${summaryRes.statusText}`);
-      }
-      setSummary(await summaryRes.json());
-      if (dailyRes.ok) setDaily(await dailyRes.json());
-      if (byPoolRes.ok) setByPool(await byPoolRes.json());
-      if (byRepoRes.ok) setByRepo(await byRepoRes.json());
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load cost data');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    const request = begin();
+    setLoading(true);
+    const endpoints = ['summary', 'daily', 'by-pool', 'by-repository'];
+    const results = await Promise.allSettled(endpoints.map(async (name) => {
+      const res = await apiFetch(`/api/cost/${name}`, { signal: request.signal });
+      if (!res.ok) throw await responseError(res);
+      return res.json();
+    }));
+    if (!request.current()) return;
+    const failures: string[] = [];
+    const setters = [setSummary, setDaily, setByPool, setByRepo];
+    results.forEach((result, index) => {
+      if (result.status === 'fulfilled') setters[index](result.value);
+      else { setters[index](null); failures.push(`${endpoints[index]}: ${result.reason instanceof Error ? result.reason.message : 'unavailable'}`); }
+    });
+    setError(failures.length ? failures.join('; ') : null);
+    if (!failures.length) request.finish();
+    setLoading(false);
+  }, [begin]);
 
   useEffect(() => {
     fetchCost();
@@ -54,7 +54,7 @@ export default function CostPage() {
     fetchCost();
   };
 
-  if (error && !summary) {
+  if (error && !summary && !daily && !byPool && !byRepo) {
     return (
       <div className="bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-md p-4">
         <p className="text-red-800 dark:text-red-300">{error}</p>
@@ -81,16 +81,18 @@ export default function CostPage() {
         </button>
       </div>
 
+      <RefreshStatus at={lastUpdated} loading={loading} />
       {error && (
         <div className="mb-4 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-md p-3 text-sm text-red-800 dark:text-red-300">
           Refresh failed: {error}
         </div>
       )}
 
-      {loading && !summary ? (
+      {loading && !summary && !daily && !byPool && !byRepo ? (
         <CostSkeleton />
-      ) : summary ? (
+      ) : summary || daily || byPool || byRepo ? (
         <>
+          {summary && <>
           <div
             className={`grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 ${
               summary.fleet ? 'xl:grid-cols-6' : 'xl:grid-cols-5'
@@ -172,10 +174,11 @@ export default function CostPage() {
             </div>
           </div>
 
+          </>}
           {daily && daily.days.length > 0 && <DailyChart daily={daily} />}
 
           {byPool && byPool.pools.length > 0 && (
-            <div className="bg-white dark:bg-gray-800 rounded-lg border dark:border-gray-700 overflow-hidden mb-6">
+            <div className="bg-white dark:bg-gray-800 rounded-lg border dark:border-gray-700 overflow-x-auto mb-6">
               <div className="px-4 py-3 border-b dark:border-gray-700">
                 <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100">Breakdown by Pool</h3>
               </div>
@@ -210,8 +213,8 @@ export default function CostPage() {
             <CostByRepositoryTable repositories={byRepo.repositories} />
           )}
 
-          {summary.family_breakdown.length > 0 && (
-            <div className="bg-white dark:bg-gray-800 rounded-lg border dark:border-gray-700 overflow-hidden mb-6">
+          {summary && summary.family_breakdown.length > 0 && (
+            <div className="bg-white dark:bg-gray-800 rounded-lg border dark:border-gray-700 overflow-x-auto mb-6">
               <div className="px-4 py-3 border-b dark:border-gray-700">
                 <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100">Breakdown by Instance Family</h3>
               </div>
@@ -244,8 +247,8 @@ export default function CostPage() {
             </div>
           )}
 
-          {summary.runner_minute_breakdown.length > 0 && (
-            <div className="bg-white dark:bg-gray-800 rounded-lg border dark:border-gray-700 overflow-hidden mb-6">
+          {summary && summary.runner_minute_breakdown.length > 0 && (
+            <div className="bg-white dark:bg-gray-800 rounded-lg border dark:border-gray-700 overflow-x-auto mb-6">
               <div className="px-4 py-3 border-b dark:border-gray-700 flex justify-between items-center">
                 <h3 className="text-sm font-medium text-gray-900 dark:text-gray-100">
                   Unit Cost by Runner Shape

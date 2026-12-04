@@ -67,7 +67,7 @@ export default function InstancesTable({
   const thSortable = `${thBase} cursor-pointer select-none hover:text-gray-700 dark:hover:text-gray-300`;
 
   return (
-    <div className="bg-white dark:bg-gray-800 shadow rounded-lg overflow-hidden">
+    <div className="bg-white dark:bg-gray-800 shadow rounded-lg overflow-x-auto">
       <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
         <thead className="bg-gray-50 dark:bg-gray-700">
           <tr>
@@ -147,7 +147,7 @@ export default function InstancesTable({
                       Spot
                     </span>
                   )}
-                  {inst.busy ? (
+                  {inst.busy_unknown ? <span className="text-amber-700 dark:text-amber-400">Unknown</span> : inst.busy ? (
                     <span className="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-yellow-100 dark:bg-yellow-900/50 text-yellow-700 dark:text-yellow-300">
                       Busy
                     </span>

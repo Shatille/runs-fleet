@@ -3,7 +3,9 @@
 import { useEffect, useState, useCallback } from 'react';
 import { StatsCardSkeleton, TableSkeleton } from '@/components/skeleton';
 import { CircuitState } from '@/lib/types';
-import { apiFetch } from '@/lib/api';
+import { apiFetch, responseError } from '@/lib/api';
+import { useLatestRequest } from '@/hooks/use-latest-request';
+import { RefreshStatus } from '@/components/refresh-status';
 import { useAutoRefresh } from '@/hooks/use-auto-refresh';
 
 export default function CircuitPage() {
@@ -11,22 +13,27 @@ export default function CircuitPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const { begin, lastUpdated } = useLatestRequest();
   const fetchCircuits = useCallback(async () => {
+    const request = begin();
     try {
       setLoading(true);
-      const res = await apiFetch('/api/circuit');
+      const res = await apiFetch('/api/circuit', { signal: request.signal });
       if (!res.ok) {
-        throw new Error(`Failed to fetch circuit states: ${res.statusText}`);
+        throw await responseError(res);
       }
       const data = await res.json();
+      if (!request.current()) return;
       setCircuits(data.circuits || []);
       setError(null);
+      request.finish();
     } catch (err) {
+      if (!request.current()) return;
       setError(err instanceof Error ? err.message : 'Failed to load circuit states');
     } finally {
-      setLoading(false);
+      if (request.current()) setLoading(false);
     }
-  }, []);
+  }, [begin, ]);
 
   useAutoRefresh(fetchCircuits, 15000);
 
@@ -65,6 +72,8 @@ export default function CircuitPage() {
         </button>
       </div>
 
+      <RefreshStatus at={lastUpdated} loading={loading} />
+
       {error && (
         <div className="mb-4 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-md p-3 text-sm text-red-800 dark:text-red-300">
           Refresh failed: {error}
@@ -92,7 +101,7 @@ export default function CircuitPage() {
               </p>
             </div>
           ) : (
-            <div className="bg-white dark:bg-gray-800 shadow rounded-lg overflow-hidden">
+            <div className="bg-white dark:bg-gray-800 shadow rounded-lg overflow-x-auto">
               <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
                 <thead className="bg-gray-50 dark:bg-gray-700">
                   <tr>

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, ReactNode } from 'react';
+import { loginDestination } from '@/lib/api';
 import { useAuthConfig } from '@/lib/use-auth-config';
 
 interface AuthWrapperProps {
@@ -20,7 +21,7 @@ export default function AuthWrapper({ children }: AuthWrapperProps) {
   if (authError) {
     const loginURL =
       authConfig?.auth_enabled && authConfig.login_url
-        ? `${authConfig.login_url}?redirect=${encodeURIComponent(window.location.pathname)}`
+        ? loginDestination(authConfig.login_url, window.location.pathname, window.location.search)
         : null;
 
     return (

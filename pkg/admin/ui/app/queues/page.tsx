@@ -3,7 +3,9 @@
 import { useEffect, useState, useCallback } from 'react';
 import { CardSkeleton } from '@/components/skeleton';
 import { QueueStatus } from '@/lib/types';
-import { apiFetch } from '@/lib/api';
+import { apiFetch, responseError } from '@/lib/api';
+import { useLatestRequest } from '@/hooks/use-latest-request';
+import { RefreshStatus } from '@/components/refresh-status';
 import { useAutoRefresh } from '@/hooks/use-auto-refresh';
 
 export default function QueuesPage() {
@@ -11,22 +13,27 @@ export default function QueuesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const { begin, lastUpdated } = useLatestRequest();
   const fetchQueues = useCallback(async () => {
+    const request = begin();
     try {
       setLoading(true);
-      const res = await apiFetch('/api/queues');
+      const res = await apiFetch('/api/queues', { signal: request.signal });
       if (!res.ok) {
-        throw new Error(`Failed to fetch queues: ${res.statusText}`);
+        throw await responseError(res);
       }
       const data = await res.json();
+      if (!request.current()) return;
       setQueues(data.queues || []);
-      setError(null);
+      setError(data.unavailable?.length ? `Queues unavailable: ${data.unavailable.join(', ')}` : null);
+      request.finish();
     } catch (err) {
+      if (!request.current()) return;
       setError(err instanceof Error ? err.message : 'Failed to load queues');
     } finally {
-      setLoading(false);
+      if (request.current()) setLoading(false);
     }
-  }, []);
+  }, [begin, ]);
 
   useAutoRefresh(fetchQueues, 10000);
 
@@ -61,6 +68,8 @@ export default function QueuesPage() {
         </button>
       </div>
 
+      <RefreshStatus at={lastUpdated} loading={loading} />
+
       {error && (
         <div className="mb-4 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-md p-3 text-sm text-red-800 dark:text-red-300">
           Refresh failed: {error}
@@ -90,7 +99,7 @@ interface QueueCardProps {
 
 function QueueCard({ queue }: QueueCardProps) {
   const totalMessages = queue.messages_visible + queue.messages_in_flight + queue.messages_delayed;
-  const hasMessages = totalMessages > 0 || queue.dlq_messages > 0;
+  const hasMessages = totalMessages > 0 || (queue.dlq_messages ?? 0) > 0;
 
   return (
     <div className={`bg-white dark:bg-gray-800 rounded-lg shadow p-6 ${hasMessages ? 'ring-2 ring-yellow-200 dark:ring-yellow-700' : ''}`}>
@@ -101,7 +110,7 @@ function QueueCard({ queue }: QueueCardProps) {
         >
           {queue.name}
         </a>
-        {queue.dlq_messages > 0 && (
+        {(queue.dlq_messages ?? 0) > 0 && (
           <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-100 dark:bg-red-900/50 text-red-800 dark:text-red-300">
             {queue.dlq_messages} in DLQ
           </span>

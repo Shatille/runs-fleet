@@ -7,7 +7,9 @@ import { StatsCardSkeleton, TableSkeleton } from '@/components/skeleton';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { useToast } from '@/components/toast';
 import { Instance, OrphanedInstancesResult } from '@/lib/types';
-import { apiFetch } from '@/lib/api';
+import { apiFetch, responseError } from '@/lib/api';
+import { useLatestRequest } from '@/hooks/use-latest-request';
+import { RefreshStatus } from '@/components/refresh-status';
 import { useAutoRefresh } from '@/hooks/use-auto-refresh';
 
 interface BulkTerminateResult {
@@ -42,7 +44,9 @@ export default function InstancesPage() {
   const bulkInFlight = useRef(false);
   const reapInFlight = useRef(false);
 
+  const { begin, lastUpdated } = useLatestRequest();
   const fetchInstances = useCallback(async () => {
+    const request = begin();
     try {
       setLoading(true);
       const params = new URLSearchParams();
@@ -50,20 +54,23 @@ export default function InstancesPage() {
       if (stateFilter) params.set('state', stateFilter);
 
       const query = params.toString();
-      const res = await apiFetch(`/api/instances${query ? '?' + query : ''}`);
+      const res = await apiFetch(`/api/instances${query ? '?' + query : ''}`, { signal: request.signal });
       if (!res.ok) {
-        throw new Error(`Failed to fetch instances: ${res.statusText}`);
+        throw await responseError(res);
       }
       const data = await res.json();
+      if (!request.current()) return;
       setInstances(data.instances || []);
       setError(null);
+      request.finish();
       setAmiUnknown(Boolean(data.ami_current_unknown));
     } catch (err) {
+      if (!request.current()) return;
       setError(err instanceof Error ? err.message : 'Failed to load instances');
     } finally {
-      setLoading(false);
+      if (request.current()) setLoading(false);
     }
-  }, [poolFilter, stateFilter]);
+  }, [begin, poolFilter, stateFilter]);
 
   useEffect(() => {
     fetchInstances();
@@ -166,8 +173,8 @@ export default function InstancesPage() {
     [toast, fetchInstances],
   );
 
-  const handleRefresh = useCallback(() => {
-    fetchInstances();
+  const handleRefresh = useCallback(async () => {
+    await fetchInstances();
   }, [fetchInstances]);
 
   useAutoRefresh(handleRefresh, 15000);
@@ -176,7 +183,7 @@ export default function InstancesPage() {
     total: instances.length,
     running: instances.filter((i) => i.state === 'running').length,
     stopped: instances.filter((i) => i.state === 'stopped').length,
-    busy: instances.filter((i) => i.busy).length,
+    busy: instances.some((i) => i.busy_unknown) ? 'Unknown' : instances.filter((i) => i.busy).length,
     spot: instances.filter((i) => i.spot).length,
   };
 
@@ -208,6 +215,8 @@ export default function InstancesPage() {
           </button>
         </div>
       </div>
+
+      <RefreshStatus at={lastUpdated} loading={loading} />
 
       {error && (
         <div className="mb-4 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-md p-3 text-sm text-red-800 dark:text-red-300">
@@ -390,7 +399,7 @@ export default function InstancesPage() {
 
 interface StatCardProps {
   label: string;
-  value: number;
+  value: number | string;
   color?: 'green' | 'gray' | 'yellow' | 'orange';
 }
 
