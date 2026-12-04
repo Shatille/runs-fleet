@@ -58,7 +58,7 @@ function EditPoolContent() {
       throw new Error(error.details || error.error || 'Failed to update pool');
     }
 
-    router.push('/admin/');
+    router.push('/');
   }
 
   if (loading) {

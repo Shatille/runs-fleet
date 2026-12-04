@@ -10,3 +10,57 @@
     color-scheme: dark;
   }
 }
+
+@layer base {
+ body { @apply text-gray-900 dark:text-gray-100; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+ button, a, input, select { @apply outline-offset-4; }
+ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { @apply outline outline-2 outline-blue-500; }
+ button:disabled { @apply cursor-not-allowed opacity-50; }
+ h1 { letter-spacing: -0.035em; }
+}
+@layer components {
+ .surface { @apply rounded-xl border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-800; }
+ .control-button { @apply rounded-md border border-gray-200 bg-white px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300 dark:hover:bg-gray-700; }
+ .control-input { @apply rounded-md border border-gray-200 bg-white px-3 py-1.5 text-xs text-gray-600 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300; }
+ .notice-error { @apply mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-300; }
+ .admin-shell { @apply min-h-screen bg-[#fafbfc] dark:bg-gray-950; }
+ .admin-sidebar { @apply fixed inset-y-0 left-0 z-30 flex w-56 flex-col overflow-y-auto border-r border-gray-200 bg-[#f6f7f9] px-3 dark:border-gray-800 dark:bg-gray-900; }
+ .brand { @apply flex h-24 items-center gap-3 px-3 text-lg font-semibold tracking-tight; }
+ .brand small { @apply mt-1 block text-[9px] font-medium tracking-[0.18em] text-gray-400; }
+ .brand-symbol { @apply flex h-9 w-9 items-center justify-center rounded-lg bg-gray-900 font-mono text-xl text-white dark:bg-gray-100 dark:text-gray-900; }
+ .brand-symbol span { @apply text-blue-400; }
+ .sidebar-caption { @apply mb-3 mt-3 px-3 text-[9px] font-semibold tracking-[0.16em] text-gray-400; }
+ .sidebar-link { @apply flex items-center gap-3 rounded-lg px-3 py-2.5 text-[13px] text-gray-500 transition-colors hover:bg-gray-200/60 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-white; }
+ .sidebar-link svg { @apply h-[17px] w-[17px]; }
+ .sidebar-link.selected { @apply bg-white font-medium text-gray-900 shadow-sm ring-1 ring-gray-200 dark:bg-gray-800 dark:text-white dark:ring-gray-700; }
+ .sidebar-link.selected svg { @apply text-blue-500; }
+ .sidebar-footer { @apply mt-auto pb-5 pt-8; }
+ .sidebar-footer p { @apply mt-4 px-3 text-[10px] text-gray-400; }
+ .usage-trigger { @apply flex w-full items-center justify-between gap-2 rounded-xl border border-gray-200 bg-white px-3 py-3 text-left text-xs dark:border-gray-700 dark:bg-gray-800; }
+ .usage-trigger small { @apply mt-1 block text-[10px] text-gray-400; }
+ .admin-workspace { @apply ml-56 min-w-0; }
+ .admin-header { @apply flex h-16 items-center justify-between gap-3 border-b border-gray-200 bg-white px-8 text-xs dark:border-gray-800 dark:bg-gray-900; }
+ .admin-main { @apply mx-auto max-w-[1600px] p-8; }
+ .admin-main h1 { @apply font-semibold; }
+ .admin-main table { @apply text-sm; }
+ .admin-main th { @apply text-[10px] tracking-wider; }
+ .admin-main input:not([type=checkbox]), .admin-main select { @apply border border-gray-200 dark:border-gray-700; }
+ .usage-drawer { @apply fixed inset-y-0 left-auto right-0 m-0 h-dvh max-h-none w-full max-w-[760px] border-l border-gray-200 bg-[#fafbfc] p-0 text-gray-900 shadow-2xl dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100; }
+ .usage-drawer::backdrop { background: rgb(17 24 39 / 28%); }
+ .drawer-header { @apply sticky top-0 z-10 flex h-20 items-center justify-between border-b border-gray-200 bg-white px-6 dark:border-gray-700 dark:bg-gray-900; }
+ .drawer-header h2 { @apply text-base font-medium tracking-tight; }
+ .drawer-content { @apply p-6; }
+ .skip-link { @apply fixed left-3 top-3 z-50 -translate-y-24 rounded bg-blue-600 p-3 text-white focus:translate-y-0; }
+ .mobile-menu, .mobile-backdrop { display: none; }
+ @media (max-width: 767px) {
+  .admin-sidebar { @apply invisible -translate-x-full transition-transform; }
+  .admin-sidebar.is-open { @apply visible translate-x-0; }
+  .admin-workspace { @apply ml-0; }
+  .admin-header { @apply px-4; }
+  .admin-main { @apply p-4; }
+  .mobile-menu { display: block; }
+  .mobile-backdrop { @apply fixed inset-0 z-20 block bg-black/30; }
+  .drawer-content { @apply p-4; }
+  .admin-main > div > .flex { @apply flex-wrap gap-3; }
+ }
+}

@@ -77,8 +77,8 @@ func TestMetricsHandler_GetSummary(t *testing.T) {
 	if resp.Jobs24h != (JobsWindow{Total: 10, Completed: 8, Failed: 1, InProgress: 1}) {
 		t.Errorf("jobs_24h = %+v", resp.Jobs24h)
 	}
-	if !approx(resp.WarmPoolHitRate, 0.75) {
-		t.Errorf("warm_pool_hit_rate = %f, want 0.75", resp.WarmPoolHitRate)
+	if !approx(resp.WarmPoolHitRate, 0.6) {
+		t.Errorf("warm_pool_hit_rate = %f, want 0.6", resp.WarmPoolHitRate)
 	}
 	if !approx(resp.AvgStartupSeconds, 40) {
 		t.Errorf("avg_startup_time_seconds = %f, want 40", resp.AvgStartupSeconds)

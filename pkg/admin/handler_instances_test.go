@@ -78,6 +78,7 @@ func (m *mockEC2API) CancelSpotInstanceRequests(_ context.Context, params *ec2.C
 
 type mockInstancesDB struct {
 	busyIDs map[string][]string
+	busyErr error
 
 	job       *events.JobInfo
 	jobErr    error
@@ -841,5 +842,42 @@ func TestTerminateInstance_SkipsPersistenceWhenTableUnset(t *testing.T) {
 	}
 	if len(auditDB.entries) != 0 {
 		t.Errorf("recorded %d audit entries, want 0", len(auditDB.entries))
+	}
+}
+
+func (m *mockInstancesDB) ListBusyInstanceIDs(context.Context) ([]string, error) {
+	var ids []string
+	for _, list := range m.busyIDs {
+		ids = append(ids, list...)
+	}
+	return ids, m.busyErr
+}
+
+func TestInstancesColdStartBusyAndUnknown(t *testing.T) {
+	for _, unavailable := range []bool{false, true} {
+		store := &mockInstancesDB{busyIDs: map[string][]string{"": {"i-0123456789abcdef0"}}}
+		if unavailable {
+			store.busyErr = errors.New("unavailable")
+		}
+		ec2Mock := &mockEC2API{output: &ec2.DescribeInstancesOutput{Reservations: []types.Reservation{{Instances: []types.Instance{{InstanceId: aws.String("i-0123456789abcdef0"), State: &types.InstanceState{Name: types.InstanceStateNameRunning}}}}}}}
+		h := newTestInstancesHandler(ec2Mock, store)
+		w := httptest.NewRecorder()
+		h.ListInstances(w, httptest.NewRequest(http.MethodGet, "/api/instances", nil))
+		var body struct {
+			Instances []struct {
+				Busy        bool `json:"busy"`
+				BusyUnknown bool `json:"busy_unknown"`
+			} `json:"instances"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body.Instances) != 1 {
+			t.Fatal(w.Body.String())
+		}
+		got := body.Instances[0]
+		if got.Busy != !unavailable || got.BusyUnknown != unavailable {
+			t.Fatalf("unavailable=%v got=%+v", unavailable, got)
+		}
 	}
 }

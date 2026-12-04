@@ -443,6 +443,7 @@ func initHousekeeping(awsCfg aws.Config, cfg *config.Config, secretsStore secret
 	tasksExecutor.SetPoolDB(&poolDBAdapter{client: dbClient})
 	tasksExecutor.SetJobRequeuer(jobQueue)
 	tasksExecutor.SetFleetCostStore(dbClient)
+	tasksExecutor.SetUsageStore(dbClient)
 	tasksExecutor.SetFleetPricers(cost.NewPriceFetcher(awsCfg, awsCfg.Region), spot)
 
 	if githubClient != nil {
@@ -656,6 +657,9 @@ func (ws *webhookServer) setupHTTPRoutes(ctx context.Context, cacheServer *cache
 
 	metricsAdminHandler := admin.NewMetricsHandler(ws.dbClient, costAdminHandler, adminAuth)
 	metricsAdminHandler.RegisterRoutes(adminMux)
+	if ws.dbClient != nil {
+		admin.NewUsageHandler(ws.dbClient, adminAuth).RegisterRoutes(adminMux)
+	}
 
 	mux.Handle("/api/", adminRateLimiter.Wrap(adminMux))
 	mux.Handle("/admin/", admin.UIHandler())

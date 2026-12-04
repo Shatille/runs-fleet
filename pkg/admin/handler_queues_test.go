@@ -305,8 +305,8 @@ func TestQueuesHandler_DLQMessages(t *testing.T) {
 	if mainQueue.MessagesVisible != 10 {
 		t.Errorf("got messages visible %d, want 10", mainQueue.MessagesVisible)
 	}
-	if mainQueue.DLQMessages != 5 {
-		t.Errorf("got DLQ messages %d, want 5", mainQueue.DLQMessages)
+	if mainQueue.DLQMessages == nil || *mainQueue.DLQMessages != 5 {
+		t.Errorf("got DLQ messages %v, want 5", mainQueue.DLQMessages)
 	}
 }
 
@@ -402,12 +402,37 @@ func TestQueuesHandler_GetQueue(t *testing.T) {
 			if resp.Name != tt.queueName {
 				t.Errorf("name = %q, want %q", resp.Name, tt.queueName)
 			}
-			if resp.DLQMessages != tt.wantDLQ {
-				t.Errorf("dlq_messages = %d, want %d", resp.DLQMessages, tt.wantDLQ)
+			if (resp.DLQMessages == nil) != (tt.queueName != "main") || (resp.DLQMessages != nil && *resp.DLQMessages != tt.wantDLQ) {
+				t.Errorf("dlq_messages = %v, want %d", resp.DLQMessages, tt.wantDLQ)
 			}
 			if resp.OldestMessageAgeSeconds != tt.wantAge {
 				t.Errorf("oldest_message_age_seconds = %d, want %d", resp.OldestMessageAgeSeconds, tt.wantAge)
 			}
 		})
+	}
+}
+
+func TestQueueZeroAndUnavailableDLQ(t *testing.T) {
+	for _, tc := range []struct {
+		dlq      string
+		wantZero bool
+	}{{"dlq", true}, {"", false}, {"unavailable", false}} {
+		mock := &mockSQSAPI{errByURL: map[string]error{"unavailable": errTotalQueueFailure}, attrs: map[string]map[string]string{"dlq": {"ApproximateNumberOfMessages": "0"}}}
+		mux := http.NewServeMux()
+		NewQueuesHandler(mock, QueueConfig{MainQueue: "main", MainQueueDLQ: tc.dlq}, NewAuthMiddleware("")).RegisterRoutes(mux)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/queues/main", nil))
+		if w.Code != 200 || strings.Contains(w.Body.String(), `"dlq_messages":0`) != tc.wantZero {
+			t.Fatalf("%q: %s", tc.dlq, w.Body.String())
+		}
+	}
+}
+
+func TestQueueListNamesUnavailableQueues(t *testing.T) {
+	h := NewQueuesHandler(&mockSQSAPI{errByURL: map[string]error{"unavailable": errTotalQueueFailure}}, QueueConfig{MainQueue: "main", PoolQueue: "unavailable"}, NewAuthMiddleware(""))
+	w := httptest.NewRecorder()
+	h.ListQueues(w, httptest.NewRequest("GET", "/api/queues", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"unavailable":["pool"]`) {
+		t.Fatal(w.Body.String())
 	}
 }

@@ -1,9 +1,10 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"fmt"
-	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -84,7 +85,7 @@ func (c *Client) RecordAudit(ctx context.Context, entry AuditEntry) error {
 		Result:    entry.Result,
 		Details:   entry.Details,
 		ClientIP:  entry.ClientIP,
-		Timestamp: now.Format(time.RFC3339),
+		Timestamp: now.UTC().Format(time.RFC3339),
 		TTL:       now.Add(auditRetention).Unix(),
 	}
 
@@ -104,9 +105,7 @@ func (c *Client) RecordAudit(ctx context.Context, entry AuditEntry) error {
 	return nil
 }
 
-// ListAuditLogs returns audit entries matching filter, newest first is not
-// guaranteed (DynamoDB does not sort Scan results; callers needing strict
-// ordering should filter by User to take the sorted GSI path).
+// ListAuditLogs returns matching audit entries, newest first.
 func (c *Client) ListAuditLogs(ctx context.Context, filter AuditFilter) ([]AuditEntry, error) {
 	if c.auditTable == "" {
 		return nil, fmt.Errorf("audit table not configured")
@@ -135,10 +134,22 @@ func (c *Client) listAuditLogsViaGSI(ctx context.Context, filter AuditFilter) ([
 		":user": &types.AttributeValueMemberS{Value: filter.User},
 	}
 	keyCondition := "#user = :user"
+	switch {
+	case !filter.Since.IsZero() && !filter.Until.IsZero():
+		keyCondition += " AND #timestamp BETWEEN :since AND :until"
+	case !filter.Since.IsZero():
+		keyCondition += " AND #timestamp >= :since"
+	case !filter.Until.IsZero():
+		keyCondition += " AND #timestamp <= :until"
+	}
+	if !filter.Since.IsZero() || !filter.Until.IsZero() {
+		names["#timestamp"] = auditTimestampAttr
+	}
 	if !filter.Since.IsZero() {
-		names["#"+auditTimestampAttr] = auditTimestampAttr
-		values[":since"] = &types.AttributeValueMemberS{Value: filter.Since.Format(time.RFC3339)}
-		keyCondition += " AND #" + auditTimestampAttr + " >= :since"
+		values[":since"] = &types.AttributeValueMemberS{Value: filter.Since.UTC().Format(time.RFC3339)}
+	}
+	if !filter.Until.IsZero() {
+		values[":until"] = &types.AttributeValueMemberS{Value: filter.Until.UTC().Format(time.RFC3339)}
 	}
 
 	input := &dynamodb.QueryInput{
@@ -146,30 +157,30 @@ func (c *Client) listAuditLogsViaGSI(ctx context.Context, filter AuditFilter) ([
 		IndexName:              aws.String(userTimestampIndexName),
 		KeyConditionExpression: aws.String(keyCondition),
 	}
-	// action/until aren't part of the key condition (the GSI is keyed on
-	// user+timestamp only), so they're applied as a post-query filter.
-	filterExpr, filterClauses := auditFilterClauses(filter, false)
-	maps.Copy(names, filterClauses.names)
-	maps.Copy(values, filterClauses.values)
-	if filterExpr != "" {
-		input.FilterExpression = aws.String(filterExpr)
+	if filter.Action != "" {
+		input.FilterExpression = aws.String("#action = :action")
+		names["#action"] = "action"
+		values[":action"] = &types.AttributeValueMemberS{Value: filter.Action}
 	}
 	input.ExpressionAttributeNames = names
 	input.ExpressionAttributeValues = values
-
-	output, err := c.dynamoClient.Query(ctx, input)
-	if err != nil {
-		return nil, fmt.Errorf("failed to query GSI: %w", err)
+	var entries []AuditEntry
+	pages := dynamodb.NewQueryPaginator(c.dynamoClient, input)
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("failed to query GSI: %w", err)
+		}
+		entries = append(entries, parseAuditItems(page.Items)...)
 	}
-
-	return paginateAuditEntries(parseAuditItems(output.Items), filter), nil
+	return paginateAuditEntries(entries, filter), nil
 }
 
 func (c *Client) listAuditLogsViaScan(ctx context.Context, filter AuditFilter) ([]AuditEntry, error) {
 	input := &dynamodb.ScanInput{
 		TableName: aws.String(c.auditTable),
 	}
-	filterExpr, clauses := auditFilterClauses(filter, true)
+	filterExpr, clauses := auditFilterClauses(filter)
 	if filterExpr != "" {
 		input.FilterExpression = aws.String(filterExpr)
 		input.ExpressionAttributeNames = clauses.names
@@ -202,15 +213,11 @@ type auditExpressionAttrs struct {
 	values map[string]types.AttributeValue
 }
 
-// auditFilterClauses builds a FilterExpression for action/since/until,
-// shared by both the GSI query and the scan fallback. includeUser adds a
-// bare user filter clause for the scan path (no GSI available there); the
-// GSI path already binds :user in its key condition, so it passes false.
-func auditFilterClauses(filter AuditFilter, includeUser bool) (string, auditExpressionAttrs) {
+func auditFilterClauses(filter AuditFilter) (string, auditExpressionAttrs) {
 	attrs := auditExpressionAttrs{names: map[string]string{}, values: map[string]types.AttributeValue{}}
 	var clauses []string
 
-	if includeUser && filter.User != "" {
+	if filter.User != "" {
 		attrs.names["#user"] = "user"
 		attrs.values[":user"] = &types.AttributeValueMemberS{Value: filter.User}
 		clauses = append(clauses, "#user = :user")
@@ -222,12 +229,12 @@ func auditFilterClauses(filter AuditFilter, includeUser bool) (string, auditExpr
 	}
 	if !filter.Since.IsZero() {
 		attrs.names["#"+auditTimestampAttr] = auditTimestampAttr
-		attrs.values[":since"] = &types.AttributeValueMemberS{Value: filter.Since.Format(time.RFC3339)}
+		attrs.values[":since"] = &types.AttributeValueMemberS{Value: filter.Since.UTC().Format(time.RFC3339)}
 		clauses = append(clauses, "#"+auditTimestampAttr+" >= :since")
 	}
 	if !filter.Until.IsZero() {
 		attrs.names["#"+auditTimestampAttr] = auditTimestampAttr
-		attrs.values[":until"] = &types.AttributeValueMemberS{Value: filter.Until.Format(time.RFC3339)}
+		attrs.values[":until"] = &types.AttributeValueMemberS{Value: filter.Until.UTC().Format(time.RFC3339)}
 		clauses = append(clauses, "#"+auditTimestampAttr+" <= :until")
 	}
 
@@ -242,6 +249,12 @@ func auditFilterClauses(filter AuditFilter, includeUser bool) (string, auditExpr
 // no native offset; the audit table is expected to stay small enough
 // (90-day TTL) that in-memory pagination over a filtered result set is fine.
 func paginateAuditEntries(entries []AuditEntry, filter AuditFilter) []AuditEntry {
+	slices.SortFunc(entries, func(a, b AuditEntry) int {
+		if order := b.Timestamp.Compare(a.Timestamp); order != 0 {
+			return order
+		}
+		return cmp.Compare(b.ID, a.ID)
+	})
 	if filter.Offset > 0 {
 		if filter.Offset >= len(entries) {
 			return nil

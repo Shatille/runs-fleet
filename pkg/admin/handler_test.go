@@ -918,3 +918,29 @@ func TestListPools_OmitsEffectiveDesiredForNeverReconciledPool(t *testing.T) {
 		t.Errorf("body = %s, want the effective_desired_* keys omitted", body)
 	}
 }
+
+type partialPoolStore struct{ *mockPoolDB }
+
+func (m partialPoolStore) GetPoolConfig(ctx context.Context, name string) (*db.PoolConfig, error) {
+	if name == "unreadable" {
+		return nil, errors.New("lookup failed")
+	}
+	return m.mockPoolDB.GetPoolConfig(ctx, name)
+}
+
+func (partialPoolStore) GetPoolBusyInstanceIDs(context.Context, string) ([]string, error) {
+	return nil, errors.New("lookup failed")
+}
+
+func TestPoolListReportsIncompleteLookups(t *testing.T) {
+	store := partialPoolStore{newMockDB()}
+	for _, name := range []string{"unreadable", "available"} {
+		store.pools[name] = &db.PoolConfig{PoolName: name}
+	}
+	h := NewHandler(store, nil, NewAuthMiddleware(""), config.HotPoolCaps{})
+	w := httptest.NewRecorder()
+	h.ListPools(w, httptest.NewRequest("GET", "/api/pools", nil))
+	if !strings.Contains(w.Body.String(), `"unavailable":["unreadable"]`) || !strings.Contains(w.Body.String(), `"busy_unknown":true`) {
+		t.Fatal(w.Body.String())
+	}
+}

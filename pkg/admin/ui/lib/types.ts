@@ -8,6 +8,7 @@ export interface Pool {
   effective_desired_running?: number | null;
   effective_desired_stopped?: number | null;
   busy_instances: number;
+  busy_unknown?: boolean;
   idle_timeout_minutes?: number;
   ephemeral: boolean;
   arch?: string;
@@ -135,6 +136,7 @@ export interface Instance {
   private_ip?: string;
   spot: boolean;
   busy: boolean;
+  busy_unknown?: boolean;
   image_id?: string;
   architecture?: string;
   // Not running what this instance's own architecture would launch today.
@@ -224,7 +226,7 @@ export interface QueueStatus {
   messages_visible: number;
   messages_in_flight: number;
   messages_delayed: number;
-  dlq_messages: number;
+  dlq_messages?: number;
   oldest_message_age_seconds?: number;
 }
 

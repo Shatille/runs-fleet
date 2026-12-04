@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useRef, useState, useEffect } from 'react';
 import { apiFetch } from '@/lib/api';
 import { useToast } from '@/components/toast';
 import ConfirmDialog from '@/components/confirm-dialog';
@@ -29,6 +29,8 @@ interface JobActionsProps {
 }
 
 export default function JobActions({ jobId, status, instanceId, createdAt, onActed }: JobActionsProps) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 15000); return () => clearInterval(timer); }, []);
   const { toast } = useToast();
   const [confirming, setConfirming] = useState<Action | null>(null);
   const [pending, setPending] = useState<Action | null>(null);
@@ -84,7 +86,7 @@ export default function JobActions({ jobId, status, instanceId, createdAt, onAct
 
   // A negative age means the browser clock trails the server's; reporting "1s ago"
   // off that would be a fabricated warning, so an unusable age says nothing at all.
-  const ageMs = createdAt ? Date.now() - new Date(createdAt).getTime() : NaN;
+  const ageMs = createdAt ? now - new Date(createdAt).getTime() : NaN;
   const ageNote = Number.isNaN(ageMs) || ageMs < 0
     ? ''
     : ageMs < CONFIRM_WINDOW_MS

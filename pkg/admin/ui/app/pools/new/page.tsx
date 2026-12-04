@@ -20,7 +20,7 @@ export default function NewPoolPage() {
       throw new Error(error.details || error.error || 'Failed to create pool');
     }
 
-    router.push('/admin/');
+    router.push('/');
   }
 
   return (

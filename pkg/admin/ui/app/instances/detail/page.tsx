@@ -4,7 +4,7 @@ import { Suspense, useEffect, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { DetailSkeleton } from '@/components/skeleton';
 import { InstanceDetail } from '@/lib/types';
-import { apiFetch } from '@/lib/api';
+import { apiFetch, responseError } from '@/lib/api';
 import { formatTimestamp } from '@/lib/format';
 import TerminateInstanceButton from '@/components/terminate-instance-button';
 
@@ -42,7 +42,7 @@ function InstanceDetailView() {
           return;
         }
         if (!res.ok) {
-          throw new Error(`Failed to fetch instance: ${res.statusText}`);
+          throw await responseError(res);
         }
         const data = await res.json();
         if (cancelled) return;
@@ -104,7 +104,7 @@ function InstanceDetailView() {
             pool={instance.pool}
             busy={instance.busy}
             state={instance.state}
-            onTerminated={() => router.push('/admin/instances/')}
+            onTerminated={() => router.push('/instances/')}
             className="px-4 py-2 text-sm font-medium rounded-md bg-red-600 hover:bg-red-700 text-white disabled:opacity-50 disabled:cursor-not-allowed"
           />
         </div>
@@ -121,7 +121,7 @@ function InstanceDetailView() {
         <Section title="State">
           <Field label="State" value={instance.state} />
           <Field label="Capacity" value={instance.spot ? 'Spot' : 'On-Demand'} />
-          <Field label="Busy" value={instance.busy ? 'Yes' : 'No'} />
+          <Field label="Busy" value={instance.busy_unknown ? 'Unknown' : instance.busy ? 'Yes' : 'No'} />
           <Field label="State Reason" value={instance.state_reason || '-'} />
         </Section>
 

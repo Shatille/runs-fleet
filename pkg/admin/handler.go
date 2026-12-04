@@ -90,6 +90,7 @@ type PoolResponse struct {
 	// configured values above.
 	EffectiveDesiredRunning *int               `json:"effective_desired_running,omitempty"`
 	EffectiveDesiredStopped *int               `json:"effective_desired_stopped,omitempty"`
+	BusyUnknown             bool               `json:"busy_unknown,omitempty"`
 	BusyInstances           int                `json:"busy_instances"`
 	IdleTimeoutMinutes      int                `json:"idle_timeout_minutes,omitempty"`
 	Ephemeral               bool               `json:"ephemeral"`
@@ -177,9 +178,11 @@ func (h *Handler) ListPools(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pools := make([]PoolResponse, 0, len(poolNames))
+	var unavailable []string
 	for _, name := range poolNames {
 		config, err := h.db.GetPoolConfig(ctx, name)
 		if err != nil {
+			unavailable = append(unavailable, name)
 			adminLog.Error(ctx, "pool config fetch failed",
 				slog.String(logging.KeyPoolName, name),
 				slog.String("error", err.Error()))
@@ -189,18 +192,12 @@ func (h *Handler) ListPools(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 
-		busyIDs, err := h.db.GetPoolBusyInstanceIDs(ctx, name)
-		if err != nil {
-			adminLog.Warn(ctx, "failed to get busy instances",
-				slog.String(logging.KeyPoolName, name),
-				slog.String("error", err.Error()))
-		}
-
-		pools = append(pools, h.configToResponseWithBusy(config, len(busyIDs)))
+		pools = append(pools, h.poolWithActivity(ctx, config))
 	}
 
 	h.writeJSON(w, http.StatusOK, map[string]interface{}{
-		"pools": pools,
+		"pools":       pools,
+		"unavailable": unavailable,
 	})
 }
 
@@ -223,14 +220,17 @@ func (h *Handler) GetPool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	busyIDs, err := h.db.GetPoolBusyInstanceIDs(ctx, name)
-	if err != nil {
-		adminLog.Warn(ctx, "failed to get busy instances",
-			slog.String(logging.KeyPoolName, name),
-			slog.String("error", err.Error()))
-	}
+	h.writeJSON(w, http.StatusOK, h.poolWithActivity(ctx, config))
+}
 
-	h.writeJSON(w, http.StatusOK, h.configToResponseWithBusy(config, len(busyIDs)))
+func (h *Handler) poolWithActivity(ctx context.Context, config *db.PoolConfig) PoolResponse {
+	ids, err := h.db.GetPoolBusyInstanceIDs(ctx, config.PoolName)
+	resp := h.configToResponseWithBusy(config, len(ids))
+	if err != nil {
+		resp.BusyUnknown = true
+		adminLog.Warn(ctx, "failed to get busy instances", slog.String(logging.KeyPoolName, config.PoolName), slog.String("error", err.Error()))
+	}
+	return resp
 }
 
 // CreatePool handles POST /api/pools.

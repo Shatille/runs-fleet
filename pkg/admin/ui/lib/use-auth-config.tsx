@@ -5,6 +5,7 @@ import { createContext, useContext, useEffect, useState, ReactNode } from 'react
 export interface AuthConfig {
   auth_enabled: boolean;
   login_url?: string;
+ unavailable?: boolean;
 }
 
 const AuthConfigContext = createContext<AuthConfig | null>(null);
@@ -19,12 +20,12 @@ export function AuthConfigProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
 
     fetch('/api/auth/config', { credentials: 'include' })
-      .then((res) => res.json())
+      .then((res) => { if (!res.ok) throw new Error("Authentication configuration unavailable"); return res.json(); })
       .then((data: AuthConfig) => {
         if (!cancelled) setConfig(data);
       })
       .catch(() => {
-        if (!cancelled) setConfig({ auth_enabled: false });
+        if (!cancelled) setConfig({ auth_enabled: false, unavailable: true });
       });
 
     return () => {

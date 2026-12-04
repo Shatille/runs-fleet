@@ -1,10 +1,12 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1271,7 +1273,7 @@ type AdminJobEntry struct {
 	WarmPoolHit     bool
 	RetryCount      int
 	Status          string
-	ExitCode        int
+	ExitCode        *int
 	DurationSeconds int
 	SpotRequestID   string
 	TraceID         string
@@ -1285,6 +1287,10 @@ type AdminJobEntry struct {
 // side unbounded.
 type AdminJobFilter struct {
 	Status string
+	Group  string
+	Search string
+	Sort   string
+	Order  string
 	Pool   string
 	Since  time.Time
 	Until  time.Time
@@ -1393,7 +1399,15 @@ func (c *Client) ListJobsForAdmin(ctx context.Context, filter AdminJobFilter) ([
 		}
 
 		for _, item := range output.Items {
-			entries = append(entries, parseJobItem(item))
+			entry := parseJobItem(item)
+			if filter.Group != "" && adminStatusGroup(JobStatus(entry.Status)) != filter.Group {
+				continue
+			}
+			query := strings.ToLower(strings.TrimSpace(filter.Search))
+			if query != "" && !strings.Contains(strings.ToLower(entry.Repo), query) && !strings.Contains(entry.InstanceID, query) && !strings.Contains(strconv.FormatInt(entry.JobID, 10), query) {
+				continue
+			}
+			entries = append(entries, entry)
 		}
 
 		lastEvaluatedKey = output.LastEvaluatedKey
@@ -1404,7 +1418,14 @@ func (c *Client) ListJobsForAdmin(ctx context.Context, filter AdminJobFilter) ([
 
 	// Sort by created_at descending
 	sort.Slice(entries, func(i, j int) bool {
-		return entries[i].CreatedAt.After(entries[j].CreatedAt)
+		order := compareAdminJobs(entries[i], entries[j], filter.Sort)
+		if order == 0 {
+			order = cmp.Compare(entries[i].JobID, entries[j].JobID)
+		}
+		if filter.Order == "asc" {
+			return order < 0
+		}
+		return order > 0
 	})
 
 	total := len(entries)
@@ -1485,12 +1506,12 @@ func (c *Client) GetJobStatsForAdmin(ctx context.Context, since, stalledBefore t
 
 			if status, ok := item["status"]; ok {
 				if s, ok := status.(*types.AttributeValueMemberS); ok {
-					switch s.Value {
-					case string(JobStatusCompleted), string(JobStatusSuccess):
+					switch adminStatusGroup(JobStatus(s.Value)) {
+					case string(JobStatusCompleted):
 						stats.Completed++
-					case string(JobStatusFailed), string(JobStatusError):
+					case string(JobStatusFailed):
 						stats.Failed++
-					case string(JobStatusLaunched), string(JobStatusRunning), string(JobStatusClaiming):
+					case "active":
 						stats.Running++
 					case string(JobStatusRequeued):
 						stats.Requeued++
@@ -1551,7 +1572,7 @@ func parseJobItem(item map[string]types.AttributeValue) AdminJobEntry {
 		WarmPoolHit:     getBoolAttr(item, "warm_pool_hit"),
 		RetryCount:      getIntAttr(item, "retry_count"),
 		Status:          getStringAttr(item, "status"),
-		ExitCode:        getIntAttr(item, "exit_code"),
+		ExitCode:        optionalIntAttr(item, "exit_code"),
 		DurationSeconds: getIntAttr(item, "duration_seconds"),
 		SpotRequestID:   getStringAttr(item, "spot_request_id"),
 		TraceID:         getStringAttr(item, "trace_id"),
@@ -1578,6 +1599,18 @@ func getInt64Attr(item map[string]types.AttributeValue, key string) int64 {
 		}
 	}
 	return 0
+}
+
+func optionalIntAttr(item map[string]types.AttributeValue, key string) *int {
+	n, ok := item[key].(*types.AttributeValueMemberN)
+	if !ok {
+		return nil
+	}
+	value, err := parseInt(n.Value)
+	if err != nil {
+		return nil
+	}
+	return &value
 }
 
 func getIntAttr(item map[string]types.AttributeValue, key string) int {

@@ -28,7 +28,7 @@ export async function apiFetch(
     const res = await fetch(url, {
       ...options,
       credentials: 'include',
-      signal: controller.signal,
+      signal: options.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal,
     });
 
     if (res.status === 401) {
@@ -44,4 +44,14 @@ export async function apiFetch(
   } finally {
     clearTimeout(timeoutId);
   }
+}
+
+export function loginDestination(loginURL: string, pathname: string, search: string) {
+  const params = new URLSearchParams({ redirect: pathname + search });
+  return `${loginURL}?${params}`;
+}
+
+export async function responseError(res: Response): Promise<Error> {
+ const body = await res.clone().json().catch(() => null);
+ return new Error(body?.error || `Request failed (${res.status})`);
 }

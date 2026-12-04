@@ -6,7 +6,9 @@ import { TableSkeleton } from '@/components/skeleton';
 import ConfirmDialog from '@/components/confirm-dialog';
 import { useToast } from '@/components/toast';
 import { Pool } from '@/lib/types';
-import { apiFetch } from '@/lib/api';
+import { apiFetch, responseError } from '@/lib/api';
+import { useLatestRequest } from '@/hooks/use-latest-request';
+import { RefreshStatus } from '@/components/refresh-status';
 import { useAutoRefresh } from '@/hooks/use-auto-refresh';
 
 export default function HomePage() {
@@ -16,22 +18,27 @@ export default function HomePage() {
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const { toast } = useToast();
 
+  const { begin, lastUpdated } = useLatestRequest();
   const fetchPools = useCallback(async () => {
+    const request = begin();
     try {
       setLoading(true);
-      const res = await apiFetch('/api/pools');
+      const res = await apiFetch('/api/pools', { signal: request.signal });
       if (!res.ok) {
-        throw new Error(`Failed to fetch pools: ${res.statusText}`);
+        throw await responseError(res);
       }
       const data = await res.json();
+      if (!request.current()) return;
       setPools(data.pools || []);
-      setError(null);
+      setError(data.unavailable?.length ? `Pools unavailable: ${data.unavailable.join(', ')}` : null);
+      request.finish();
     } catch (err) {
+      if (!request.current()) return;
       setError(err instanceof Error ? err.message : 'Failed to load pools');
     } finally {
-      setLoading(false);
+      if (request.current()) setLoading(false);
     }
-  }, []);
+  }, [begin, ]);
 
   useEffect(() => {
     fetchPools();
@@ -81,6 +88,8 @@ export default function HomePage() {
           </a>
         </div>
       </div>
+
+      <RefreshStatus at={lastUpdated} loading={loading} />
 
       {error && (
         <div className="mb-4 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-md p-4">

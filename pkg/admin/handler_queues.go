@@ -44,7 +44,7 @@ type QueueStatusResponse struct {
 	MessagesVisible         int    `json:"messages_visible"`
 	MessagesInFlight        int    `json:"messages_in_flight"`
 	MessagesDelayed         int    `json:"messages_delayed"`
-	DLQMessages             int    `json:"dlq_messages,omitempty"`
+	DLQMessages             *int   `json:"dlq_messages,omitempty"`
 	OldestMessageAgeSeconds int    `json:"oldest_message_age_seconds,omitempty"`
 }
 
@@ -81,6 +81,7 @@ func (h *QueuesHandler) ListQueues(w http.ResponseWriter, r *http.Request) {
 
 	results := make([]QueueStatusResponse, 0, len(queueNames))
 	var lookupErrs []error
+	var unavailable []string
 	for _, name := range queueNames {
 		url, dlqURL, ok := h.queueByName(name)
 		if !ok {
@@ -89,6 +90,7 @@ func (h *QueuesHandler) ListQueues(w http.ResponseWriter, r *http.Request) {
 
 		status, err := h.getQueueStatus(ctx, name, url)
 		if err != nil {
+			unavailable = append(unavailable, name)
 			lookupErrs = append(lookupErrs, fmt.Errorf("%s: %w", name, err))
 			h.log.Warn(ctx, "failed to get queue status",
 				slog.String("queue", name),
@@ -98,7 +100,7 @@ func (h *QueuesHandler) ListQueues(w http.ResponseWriter, r *http.Request) {
 
 		if dlqURL != "" {
 			if dlqStatus, err := h.getQueueStatus(ctx, name+"-dlq", dlqURL); err == nil {
-				status.DLQMessages = dlqStatus.MessagesVisible
+				status.DLQMessages = &dlqStatus.MessagesVisible
 			}
 		}
 
@@ -114,7 +116,8 @@ func (h *QueuesHandler) ListQueues(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.writeJSON(w, http.StatusOK, map[string]interface{}{
-		"queues": results,
+		"queues":      results,
+		"unavailable": unavailable,
 	})
 }
 
@@ -141,7 +144,7 @@ func (h *QueuesHandler) GetQueue(w http.ResponseWriter, r *http.Request) {
 
 	if dlqURL != "" {
 		if dlqStatus, err := h.getQueueStatus(ctx, name+"-dlq", dlqURL); err == nil {
-			status.DLQMessages = dlqStatus.MessagesVisible
+			status.DLQMessages = &dlqStatus.MessagesVisible
 		}
 	}
 

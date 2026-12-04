@@ -38,7 +38,7 @@ type EC2API interface {
 
 // InstancesDB defines the database operations for checking instance status.
 type InstancesDB interface {
-	GetPoolBusyInstanceIDs(ctx context.Context, poolName string) ([]string, error)
+	ListBusyInstanceIDs(ctx context.Context) ([]string, error)
 	GetJobByInstance(ctx context.Context, instanceID string) (*events.JobInfo, error)
 	// HasLiveInstanceClaim reports whether an instance is promised to a job. A
 	// pool member is claimed before it is started, so for that window it reads
@@ -57,6 +57,7 @@ type InstanceResponse struct {
 	PrivateIP    string `json:"private_ip,omitempty"`
 	Spot         bool   `json:"spot"`
 	Busy         bool   `json:"busy"`
+	BusyUnknown  bool   `json:"busy_unknown,omitempty"`
 	ImageID      string `json:"image_id,omitempty"`
 	Architecture string `json:"architecture,omitempty"`
 	// AMIStale reports that this instance is not running what its own
@@ -192,18 +193,10 @@ func (h *InstancesHandler) GetInstance(w http.ResponseWriter, r *http.Request) {
 	}
 
 	pool := getEC2Tag(inst.Tags, "runs-fleet:pool")
-	busy := false
-	if pool != "" {
-		if busyIDs, err := h.db.GetPoolBusyInstanceIDs(ctx, pool); err != nil {
-			h.log.Warn(ctx, "failed to get busy instances for pool",
-				slog.String(logging.KeyPoolName, pool),
-				slog.String(logging.KeyError, err.Error()))
-		} else {
-			busy = slices.Contains(busyIDs, aws.ToString(inst.InstanceId))
-		}
-	}
-
-	h.writeJSON(w, http.StatusOK, instanceDetail(inst, pool, busy))
+	busyIDs, err := h.db.ListBusyInstanceIDs(ctx)
+	response := instanceDetail(inst, pool, err == nil && slices.Contains(busyIDs, aws.ToString(inst.InstanceId)))
+	response.BusyUnknown = err != nil
+	h.writeJSON(w, http.StatusOK, response)
 }
 
 func instanceDetail(inst *types.Instance, pool string, busy bool) InstanceDetailResponse {
@@ -444,29 +437,14 @@ func (h *InstancesHandler) ListInstances(w http.ResponseWriter, r *http.Request)
 	}
 
 	busySet := make(map[string]bool)
-	pools := make(map[string]bool)
-	for _, res := range allReservations {
-		for _, inst := range res.Instances {
-			pool := getEC2Tag(inst.Tags, "runs-fleet:pool")
-			if pool != "" {
-				pools[pool] = true
-			}
-		}
-	}
-
 	var warnings []string
-	for pool := range pools {
-		busyIDs, err := h.db.GetPoolBusyInstanceIDs(ctx, pool)
-		if err != nil {
-			h.log.Warn(ctx, "failed to get busy instances for pool",
-				slog.String(logging.KeyPoolName, pool),
-				slog.String(logging.KeyError, err.Error()))
-			warnings = append(warnings, "busy status unavailable for pool: "+pool)
-			continue
-		}
-		for _, id := range busyIDs {
-			busySet[id] = true
-		}
+	busyIDs, busyErr := h.db.ListBusyInstanceIDs(ctx)
+	if busyErr != nil {
+		h.log.Warn(ctx, "busy status unavailable", slog.String(logging.KeyError, busyErr.Error()))
+		warnings = append(warnings, "Busy status unavailable; instances with unknown activity must not be assumed idle.")
+	}
+	for _, id := range busyIDs {
+		busySet[id] = busyErr == nil
 	}
 
 	// A reference AMI we could not read leaves staleness unanswered rather than
@@ -485,6 +463,7 @@ func (h *InstancesHandler) ListInstances(w http.ResponseWriter, r *http.Request)
 				Pool:         getEC2Tag(inst.Tags, "runs-fleet:pool"),
 				Spot:         inst.InstanceLifecycle == types.InstanceLifecycleTypeSpot,
 				Busy:         busySet[aws.ToString(inst.InstanceId)],
+				BusyUnknown:  busyErr != nil,
 				ImageID:      aws.ToString(inst.ImageId),
 				Architecture: arch,
 			}

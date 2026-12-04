@@ -71,7 +71,7 @@ function ReconcileCell({ pool }: { pool: Pool }) {
 
 export default function PoolTable({ pools, onDelete }: PoolTableProps) {
   return (
-    <div className="bg-white dark:bg-gray-800 shadow rounded-lg overflow-hidden">
+    <div className="bg-white dark:bg-gray-800 shadow rounded-lg overflow-x-auto">
       <table className="min-w-full divide-y divide-gray-200 dark:divide-gray-700">
         <thead className="bg-gray-50 dark:bg-gray-700">
           <tr>
@@ -143,7 +143,7 @@ export default function PoolTable({ pools, onDelete }: PoolTableProps) {
                 />
               </td>
               <td className="px-6 py-4 whitespace-nowrap text-gray-500 dark:text-gray-400">
-                {pool.busy_instances > 0 ? (
+                {pool.busy_unknown ? 'Unknown' : pool.busy_instances > 0 ? (
                   <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-orange-100 dark:bg-orange-900/50 text-orange-800 dark:text-orange-300">
                     {pool.busy_instances}
                   </span>
