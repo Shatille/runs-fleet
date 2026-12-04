@@ -114,15 +114,15 @@ sudo systemctl enable docker
 sudo usermod -aG docker ec2-user
 
 echo "==> Installing Docker Compose (${COMPOSE_ARCH})"
-DOCKER_COMPOSE_VERSION="5.6.1"
+DOCKER_COMPOSE_VERSION="5.7.2"
 # Digests pinned in-repo rather than fetched from the release page, so the
 # trust anchor is this repo (upstream publishes no artifact signatures).
 # Update together with the version bump; must match the runner image
 # COMPOSE_* ARGs in docker/runner/Dockerfile (enforced in CI by
 # .github/scripts/check-pin-sync.sh).
 case "${COMPOSE_ARCH}" in
-  x86_64)  DOCKER_COMPOSE_SHA256="47737f4236e6d3ccea7291995203f8f018058783b4c3a9469119811a0b5db8c0" ;;
-  aarch64) DOCKER_COMPOSE_SHA256="42cfa75f51ad0ccf290bad37899e0038a8c10a0069e85233ecc1d53e3ff1347d" ;;
+  x86_64)  DOCKER_COMPOSE_SHA256="e14235d9c622c5bd57eb8adeed4a0f7308c7f3862e6812dd843f6fe27f1307cc" ;;
+  aarch64) DOCKER_COMPOSE_SHA256="e3afd91588e494ff309fced4ad40c5fa93ababe54c1c2eeffe90865719d8d0db" ;;
   *) echo "Unsupported compose arch: ${COMPOSE_ARCH}"; exit 1 ;;
 esac
 COMPOSE_BINARY="docker-compose-linux-${COMPOSE_ARCH}"
@@ -148,13 +148,13 @@ echo "==> Installing Docker buildx cli-plugin"
 # buildx >= 0.21. Digests pinned in-repo (same trust-anchor rationale as
 # compose above); version + digests must match the BUILDX_* ARGs in
 # docker/runner/Dockerfile (enforced in CI by .github/scripts/check-pin-sync.sh).
-BUILDX_VERSION="0.38.1"
+BUILDX_VERSION="0.39.1"
 if [ "$ARCH" = "x86_64" ]; then
   BUILDX_ARCH="amd64"
-  BUILDX_SHA256="e25d5cd675092bb5d1d03632fdc46cdf3fede7b514dc5f023a105e00d3ce5ad4"
+  BUILDX_SHA256="903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4"
 else
   BUILDX_ARCH="arm64"
-  BUILDX_SHA256="3b83b3731916ba433feccaaa689fe5bcdc81c641d92c8e6c2ea865dfa141c97a"
+  BUILDX_SHA256="05c88e0f9152825e609a1cdb391faf14d5f94d23d071eaecb87bae69d98da8b8"
 fi
 BUILDX_BINARY="buildx-v${BUILDX_VERSION}.linux-${BUILDX_ARCH}"
 BUILDX_URL="https://github.com/docker/buildx/releases/download/v${BUILDX_VERSION}"
