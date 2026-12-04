@@ -380,6 +380,32 @@ Required when `RUNS_FLEET_SECRETS_BACKEND=vault`.
 | `RUNS_FLEET_ADMIN_RATE_LIMIT` | `60` | Admin API rate limit (per-IP requests/minute) |
 | `RUNS_FLEET_TRACE_UI_URL` | | Base URL for trace links shown in the admin jobs view (e.g. Jaeger UI) |
 
+### Admin usage history
+
+The console's **Usage over time** drawer shows allocated vCPUs and active jobs
+for the last hour, 24 hours, or seven days. The existing fleet-cost housekeeping
+sampler records one observation per minute. No CloudWatch backend or additional
+environment variable is required.
+
+Active jobs are distinct running job records (within the existing live-job age
+bound) matched to currently running managed EC2 instances. Allocated vCPUs are
+those instances' capacity, not measured CPU utilization. Pool and cold-start
+runners are included. The sampler reads configured cores and threads from EC2, falling back to the instance catalog when needed. Missing capacity leaves a gap in the vCPU chart while preserving the observed job count. Current values expire after three minutes. Peaks describe observed samples, not activity between ticks.
+
+History is stored in the pools DynamoDB table under reserved `__usage_hour:`
+keys: 192 reusable hourly slots, each holding up to 60 minute observations.
+Hour ownership conditions prevent an old sampler from overwriting newer slots.
+The authenticated `GET /api/metrics/usage?range=1h|24h|7d` endpoint reads up to
+169 hourly records with eight concurrent reads. History starts at deployment;
+there is no fabricated backfill or new table/IAM requirement beyond the existing
+pools-table GetItem, PutItem, and UpdateItem permissions.
+
+Job search (`search`) and sorting (`sort`, `order`) run before pagination.
+Grouped filters (`group=active|completed|failed`) match the summary's lifecycle
+categories, while `status` remains an exact stored-status filter. The job summary
+covers the last 24 hours independently of list filters. Warm-pool hit rate is the
+share of all jobs in that window that used a warm pool.
+
 ## Admin OIDC Authentication
 
 The admin API/UI authenticates directly against an OIDC provider (Keycloak,
