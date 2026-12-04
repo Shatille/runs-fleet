@@ -94,8 +94,8 @@ func (h *MetricsHandler) GetSummary(w http.ResponseWriter, r *http.Request) {
 		},
 		SpotInterruptionRateEstimated: true,
 	}
-	if stats.Completed > 0 {
-		resp.WarmPoolHitRate = float64(stats.WarmPoolHit) / float64(stats.Completed)
+	if stats.Total > 0 {
+		resp.WarmPoolHitRate = float64(stats.WarmPoolHit) / float64(stats.Total)
 	}
 
 	// Average startup latency and the interruption estimate need the raw job

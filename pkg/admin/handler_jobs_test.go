@@ -441,8 +441,8 @@ func TestJobsHandler_GetJobStats(t *testing.T) {
 	if stats.Completed != 80 {
 		t.Errorf("expected completed 80, got %d", stats.Completed)
 	}
-	if stats.HitRate != 0.75 {
-		t.Errorf("expected hit rate 0.75, got %f", stats.HitRate)
+	if stats.HitRate != 0.6 {
+		t.Errorf("expected hit rate 0.6, got %f", stats.HitRate)
 	}
 }
 
@@ -551,4 +551,23 @@ func TestJobsHandler_GetTraceURL(t *testing.T) {
 			t.Errorf("expected empty trace_url, got %q", resp["trace_url"])
 		}
 	})
+}
+
+func TestJobsAdminQueryParameters(t *testing.T) {
+	store := &mockJobsDB{}
+	h := NewJobsHandler(store, NewAuthMiddleware(""), "")
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/jobs?group=failed&search=target&sort=duration&order=asc&offset=50", nil))
+	if w.Code != 200 || store.gotFilter.Group != "failed" || store.gotFilter.Search != "target" || store.gotFilter.Sort != "duration" || store.gotFilter.Order != "asc" || store.gotFilter.Offset != 50 {
+		t.Fatalf("status=%d filter=%+v", w.Code, store.gotFilter)
+	}
+	for _, query := range []string{"sort=invalid", "group=invalid", "order=invalid", "status=pending"} {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest("GET", "/api/jobs?"+query, nil))
+		if w.Code != 400 {
+			t.Errorf("%s: %d", query, w.Code)
+		}
+	}
 }

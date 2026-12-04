@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -47,7 +48,7 @@ type JobResponse struct {
 	WarmPoolHit     bool   `json:"warm_pool_hit"`
 	RetryCount      int    `json:"retry_count"`
 	Status          string `json:"status"`
-	ExitCode        int    `json:"exit_code,omitempty"`
+	ExitCode        *int   `json:"exit_code,omitempty"`
 	DurationSeconds int    `json:"duration_seconds,omitempty"`
 	// ElapsedSeconds is how long an unfinished job has been open. It is the
 	// live counterpart to DurationSeconds, which is written only at
@@ -114,17 +115,20 @@ func (h *JobsHandler) ListJobs(w http.ResponseWriter, r *http.Request) {
 	statusFilter := q.Get("status")
 	if statusFilter != "" {
 		validStatuses := map[string]bool{
-			string(db.JobStatusLaunched):    true,
-			string(db.JobStatusRunning):     true,
-			string(db.JobStatusClaiming):    true,
-			string(db.JobStatusTerminating): true,
-			string(db.JobStatusRequeued):    true,
-			string(db.JobStatusCompleted):   true,
-			string(db.JobStatusSuccess):     true,
-			string(db.JobStatusFailed):      true,
-			string(db.JobStatusError):       true,
-			string(db.JobStatusOrphaned):    true,
-			string(db.JobStatusCancelled):   true,
+			string(db.JobStatusLaunched):         true,
+			string(db.JobStatusRunning):          true,
+			string(db.JobStatusClaiming):         true,
+			string(db.JobStatusTerminating):      true,
+			string(db.JobStatusRequeued):         true,
+			string(db.JobStatusCompleted):        true,
+			string(db.JobStatusSuccess):          true,
+			string(db.JobStatusFailed):           true,
+			string(db.JobStatusError):            true,
+			string(db.JobStatusOrphaned):         true,
+			string(db.JobStatusCancelled):        true,
+			string(db.JobStatusAgentFailure):     true,
+			string(db.JobStatusAgentTimeout):     true,
+			string(db.JobStatusAgentInterrupted): true,
 		}
 		if !validStatuses[statusFilter] {
 			h.writeError(w, http.StatusBadRequest, "Invalid status filter", fmt.Sprintf("allowed values: launched, running, claiming, terminating, requeued, completed, success, failed, error, orphaned, cancelled; got %q", statusFilter))
@@ -132,7 +136,18 @@ func (h *JobsHandler) ListJobs(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	for key, allowed := range map[string][]string{
+		"group": {"", "completed", "failed", "active"},
+		"sort":  {"", "created_at", "job_id", "repo", "status", "pool", "duration"},
+		"order": {"", "asc", "desc"},
+	} {
+		if !slices.Contains(allowed, q.Get(key)) {
+			h.writeError(w, http.StatusBadRequest, "Invalid "+key, "")
+			return
+		}
+	}
 	filter := db.AdminJobFilter{
+		Group: q.Get("group"), Search: q.Get("search"), Sort: q.Get("sort"), Order: q.Get("order"),
 		Status: statusFilter,
 		Pool:   q.Get("pool"),
 		Limit:  50,
@@ -244,8 +259,8 @@ func (h *JobsHandler) GetJobStats(w http.ResponseWriter, r *http.Request) {
 		Stalled:     stats.Stalled,
 		WarmPoolHit: stats.WarmPoolHit,
 	}
-	if stats.Completed > 0 {
-		resp.HitRate = float64(stats.WarmPoolHit) / float64(stats.Completed)
+	if stats.Total > 0 {
+		resp.HitRate = float64(stats.WarmPoolHit) / float64(stats.Total)
 	}
 
 	h.writeJSON(w, http.StatusOK, resp)

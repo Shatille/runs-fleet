@@ -288,3 +288,28 @@ func TestListAuditLogs_FiltersByActionAndTimeRange(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestAuditQueryRangeAndPagination(t *testing.T) {
+	from := time.Now().UTC().Truncate(time.Second)
+	cursor := map[string]types.AttributeValue{"id": &types.AttributeValueMemberS{Value: "1"}}
+	mock := &MockDynamoDBAPI{QueryFunc: func(_ context.Context, q *dynamodb.QueryInput, _ ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error) {
+		if !strings.Contains(*q.KeyConditionExpression, "BETWEEN") || (q.FilterExpression != nil && strings.Contains(*q.FilterExpression, "#timestamp")) {
+			t.Fatal("time bounds must be in the index key condition")
+		}
+		id, at := "old", from
+		out := &dynamodb.QueryOutput{}
+		if len(q.ExclusiveStartKey) == 0 {
+			out.LastEvaluatedKey = cursor
+		} else {
+			id, at = "new", from.Add(time.Minute)
+		}
+		item, err := attributevalue.MarshalMap(auditRecord{ID: id, Timestamp: at.Format(time.RFC3339)})
+		out.Items = []map[string]types.AttributeValue{item}
+		return out, err
+	}}
+	c := &Client{dynamoClient: mock, auditTable: testAuditTable}
+	got, err := c.ListAuditLogs(context.Background(), AuditFilter{User: "alice", Since: from, Until: from.Add(time.Hour), Limit: 1})
+	if err != nil || len(got) != 1 || got[0].ID != "new" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+}
