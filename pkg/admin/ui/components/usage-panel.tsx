@@ -12,11 +12,23 @@ export interface UsageSample {
   provisioned_vcpu: number;
   partial: boolean;
 }
+type UsageField = 'allocated_vcpu' | 'active_jobs';
 interface UsageHistory {
   from: string;
   until: string;
   current: UsageSample | null;
   samples: UsageSample[];
+}
+
+function observed(sample: UsageSample, field: UsageField) {
+  return field === 'active_jobs' || !sample.partial;
+}
+
+function observedPeak(samples: UsageSample[] | undefined, field: UsageField) {
+  const values = (samples ?? [])
+    .filter((sample) => observed(sample, field))
+    .map((sample) => sample[field]);
+  return values.length ? Math.max(...values) : null;
 }
 
 export default function UsagePanel() {
@@ -49,14 +61,9 @@ export default function UsagePanel() {
     void refresh();
   }, [refresh]);
   useAutoRefresh(refresh, 60000);
-  const points = data?.samples.filter((point) => !point.partial) ?? [];
   const current = error ? null : data?.current;
-  const maxCPU = points.length
-    ? Math.max(...points.map((p) => p.allocated_vcpu))
-    : null;
-  const maxJobs = data?.samples.length
-    ? Math.max(...data.samples.map((p) => p.active_jobs))
-    : null;
+  const maxCPU = observedPeak(data?.samples, 'allocated_vcpu');
+  const maxJobs = observedPeak(data?.samples, 'active_jobs');
   return (
     <section className="usage-panel" aria-label="Usage over time">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
@@ -98,7 +105,11 @@ export default function UsagePanel() {
       <div className="grid grid-cols-2 gap-4 mb-6">
         <UsageStat
           label="Allocated vCPUs"
-          value={current?.partial ? undefined : current?.allocated_vcpu}
+          value={
+            current && observed(current, 'allocated_vcpu')
+              ? current.allocated_vcpu
+              : undefined
+          }
           peak={maxCPU}
         />
         <UsageStat
@@ -190,16 +201,16 @@ function UsageChart({
   color,
 }: {
   data: UsageHistory;
-  field: 'allocated_vcpu' | 'active_jobs';
+  field: UsageField;
   label: string;
   color: string;
 }) {
   const [hover, setHover] = useState<UsageSample | null>(null);
   const start = Date.parse(data.from),
     end = Date.parse(data.until);
-  const complete = (p: UsageSample) => field === 'active_jobs' || !p.partial;
-  const valid = data.samples.filter(complete);
-  const peak = Math.max(1, ...valid.map((p) => p[field]));
+  const complete = (p: UsageSample) => observed(p, field);
+  const observedMax = observedPeak(data.samples, field);
+  const peak = Math.max(1, observedMax ?? 0);
   const x = (p: UsageSample) =>
     40 + ((Date.parse(p.at) - start) / (end - start)) * 600;
   const y = (p: UsageSample) => 190 - (p[field] / peak) * 160;
@@ -227,7 +238,7 @@ function UsageChart({
         viewBox="0 0 660 225"
         className="w-full overflow-visible"
         role="img"
-        aria-label={`${label} over time. Observed peak ${peak === 1 && !valid.length ? 'unavailable' : Math.max(0, ...valid.map((p) => p[field]))}.`}
+        aria-label={`${label} over time. Observed peak ${observedMax ?? 'unavailable'}.`}
         onPointerLeave={() => setHover(null)}
         onPointerMove={(event) => {
           const box = event.currentTarget.getBoundingClientRect();

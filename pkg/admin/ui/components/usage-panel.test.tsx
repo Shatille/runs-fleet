@@ -108,3 +108,39 @@ it('keeps measured jobs visible when CPU capacity is incomplete', async () => {
   expect(screen.getByText('Peak 7')).toBeTruthy();
   expect(screen.queryByText('3', { selector: 'div' })).toBeNull();
 });
+it('excludes partial samples from the vCPU peak but not the jobs peak', async () => {
+  const samples = [
+    {
+      at: '2026-12-04T11:59:00Z',
+      partial: false,
+      active_jobs: 2,
+      allocated_vcpu: 8,
+    },
+    {
+      at: '2026-12-04T12:00:00Z',
+      partial: true,
+      active_jobs: 9,
+      allocated_vcpu: 4,
+    },
+  ];
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () =>
+      Response.json({
+        from: '2026-12-04T11:00:00Z',
+        until: samples[1].at,
+        current: samples[1],
+        samples,
+      }),
+    ),
+  );
+  render(<UsagePanel />);
+  await screen.findByRole('img', {
+    name: /Active jobs over time. Observed peak 9/,
+  });
+  expect(screen.getByText('Peak 8')).toBeTruthy();
+  expect(screen.getByText('Peak 9')).toBeTruthy();
+  expect(
+    screen.getByRole('img', { name: /Allocated vCPUs over time. Observed peak 8/ }),
+  ).toBeTruthy();
+});
