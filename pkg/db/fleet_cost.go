@@ -187,15 +187,27 @@ func fleetCostDayFromItem(item map[string]types.AttributeValue) FleetCostDay {
 // An unconfigured jobs table yields no IDs and no error: fleet cost is still
 // worth recording when the attributed share cannot be determined.
 func (c *Client) ListBusyInstanceIDs(ctx context.Context) ([]string, error) {
+	return c.listInstanceIDsForStatuses(ctx, busyJobStatuses)
+}
+
+// ListRunningInstanceIDs returns distinct running-job instance IDs within the live-job age bound.
+func (c *Client) ListRunningInstanceIDs(ctx context.Context) ([]string, error) {
+	if c.jobsTable == "" {
+		return nil, fmt.Errorf("jobs table not configured")
+	}
+	return c.listInstanceIDsForStatuses(ctx, []JobStatus{JobStatusRunning})
+}
+
+func (c *Client) listInstanceIDsForStatuses(ctx context.Context, statuses []JobStatus) ([]string, error) {
 	if c.jobsTable == "" {
 		return nil, nil
 	}
 
 	// Bind the same statuses the pool reconciler treats as occupying an
 	// instance, so "busy" means one thing across the codebase.
-	placeholders := make([]string, len(busyJobStatuses))
-	exprValues := make(map[string]types.AttributeValue, len(busyJobStatuses))
-	for i, status := range busyJobStatuses {
+	placeholders := make([]string, len(statuses))
+	exprValues := make(map[string]types.AttributeValue, len(statuses))
+	for i, status := range statuses {
 		ph := ":s" + strconv.Itoa(i)
 		placeholders[i] = ph
 		exprValues[ph] = &types.AttributeValueMemberS{Value: string(status)}

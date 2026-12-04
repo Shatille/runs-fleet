@@ -2,6 +2,7 @@ package housekeeping
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -89,6 +90,7 @@ func (t *Tasks) ExecuteFleetCostSample(ctx context.Context) error {
 		return err
 	}
 
+	usageErr := t.recordUsage(ctx, now, instances)
 	busy := t.busyInstanceSet(ctx)
 	pricer := cost.NewFleetPricer(t.fleetOnDemand, t.fleetSpot, fleetCostEBSGiB)
 	delta := db.FleetCostDelta{SampledAt: now, Partial: partial}
@@ -113,7 +115,7 @@ func (t *Tasks) ExecuteFleetCostSample(ctx context.Context) error {
 	// An empty fleet still checkpoints: skipping the write would leave the next
 	// tick measuring from a stale timestamp and over-attributing the gap.
 	if err := t.fleetCost.AddFleetCostSample(ctx, day, delta); err != nil {
-		return fmt.Errorf("failed to record fleet cost sample: %w", err)
+		return errors.Join(usageErr, fmt.Errorf("failed to record fleet cost sample: %w", err))
 	}
 
 	t.logger().Info(ctx, "fleet cost sampled",
@@ -121,7 +123,7 @@ func (t *Tasks) ExecuteFleetCostSample(ctx context.Context) error {
 		slog.Float64("cost_usd", delta.TotalCost),
 		slog.Float64("elapsed_seconds", elapsed.Seconds()),
 		slog.Bool("partial", partial))
-	return nil
+	return usageErr
 }
 
 // fleetCostElapsed returns how much time this tick should attribute, and

@@ -152,6 +152,7 @@ type Tasks struct {
 	activeRepos    ActiveReposFunc
 	sightings      RunnerSightingStore
 	fleetCost      FleetCostStore
+	usage          usageStore
 
 	fleetOnDemand cost.PriceFetcherAPI
 	fleetSpot     cost.SpotPricer

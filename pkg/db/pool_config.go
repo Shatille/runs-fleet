@@ -112,7 +112,7 @@ func IsReservedPoolKey(poolName string) bool {
 	return strings.HasPrefix(poolName, taskLockPrefix) ||
 		strings.HasPrefix(poolName, instanceClaimPrefix) ||
 		strings.HasPrefix(poolName, runnerSightingPrefix) ||
-		strings.HasPrefix(poolName, fleetDayPrefix)
+		strings.HasPrefix(poolName, fleetDayPrefix) || strings.HasPrefix(poolName, usagePrefix)
 }
 
 // reapReservedRows deletes every pools-table row whose key carries prefix and
