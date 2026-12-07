@@ -92,3 +92,6 @@ sudo rm -rf /usr/local/bin/trivy \
             /tmp/trivy-report.json
 
 echo "==> Trivy gate passed; AMI has no remediable HIGH/CRITICAL CVEs"
+
+echo "==> Root filesystem before snapshot (bytes)"
+df -B1 --output=size,used,avail,pcent,target /

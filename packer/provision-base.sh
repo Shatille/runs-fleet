@@ -495,12 +495,8 @@ sudo chown -R ec2-user:ec2-user /opt/hostedtoolcache
 # download. We resolve the latest patch of each pinned line at build (checksummed) rather
 # than hard-pinning a patch we can't hand-verify — setup-* matches by major.minor anyway.
 toolcache_extract() {
-  # toolcache_extract <tool> <version> <tarball>: unpack the tarball's single top-level
-  # dir into $AGENT_TOOLSDIRECTORY/<tool>/<version>/<platform>/ and mark it complete.
-  local tool="$1" version="$2" tarball="$3"
+  local tool="$1" version="$2" tarball="$3" strip_components="${4:-1}"
   local dest="/opt/hostedtoolcache/${tool}/${version}/${TOOLCACHE_PLATFORM}"
-  # All three upstream tarballs (node/go/temurin) have exactly one top-level dir that
-  # --strip-components=1 removes; bail rather than scatter files if that ever changes.
   local tops
   tops=$(tar -tf "$tarball" | awk -F/ '$1 != "" {print $1}' | sort -u | wc -l)
   [ "$tops" -eq 1 ] \
@@ -508,7 +504,7 @@ toolcache_extract() {
   # Start from a clean dir so a partial dir from a prior failed run can't mix in.
   sudo rm -rf "$dest"
   sudo mkdir -p "$dest"
-  sudo tar -xf "$tarball" -C "$dest" --strip-components=1 \
+  sudo tar -xf "$tarball" -C "$dest" --strip-components="$strip_components" \
     || { echo "${tool} ${version} extraction failed"; exit 1; }
   sudo touch "/opt/hostedtoolcache/${tool}/${version}/${TOOLCACHE_PLATFORM}.complete"
 }
@@ -732,27 +728,27 @@ sudo unzip -q -o /tmp/protoc.zip -d "$protoc_dest" \
 toolcache_mark_complete protoc "v${PROTOC_VERSION}"
 rm -f /tmp/protoc.zip
 
-echo "==> Pre-baking uv into the tool cache (0.8)"
+echo "==> Pre-baking uv into the tool cache (0.8 and 0.13.12)"
 UV_LINE="0.8"
-uv_full=$(dl "https://api.github.com/repos/astral-sh/uv/git/matching-refs/tags/${UV_LINE}." \
+uv_08=$(dl "https://api.github.com/repos/astral-sh/uv/git/matching-refs/tags/${UV_LINE}." \
   | jq -r '.[].ref | ltrimstr("refs/tags/")' | sort -V | tail -1)
-[ -n "$uv_full" ] || { echo "no uv ${UV_LINE}.x tag found"; exit 1; }
+[ -n "$uv_08" ] || { echo "no uv ${UV_LINE}.x tag found"; exit 1; }
 uv_asset="uv-${GNU_ARCH}-unknown-linux-gnu.tar.gz"
-dl "https://github.com/astral-sh/uv/releases/download/${uv_full}/${uv_asset}" -o /tmp/uv.tar.gz \
-  || { echo "uv ${uv_full} download failed"; exit 1; }
-uv_sha=$(dl "https://github.com/astral-sh/uv/releases/download/${uv_full}/${uv_asset}.sha256" | awk '{print $1}')
-[ -n "$uv_sha" ] || { echo "uv ${uv_full} checksum fetch failed"; exit 1; }
-echo "${uv_sha}  /tmp/uv.tar.gz" | sha256sum -c \
-  || { echo "uv ${uv_full} checksum mismatch"; exit 1; }
-# setup-uv passes the platform to tc.cacheDir explicitly, so this is the one
-# entry keyed by the GNU arch rather than TOOLCACHE_PLATFORM.
-uv_dest="/opt/hostedtoolcache/uv/${uv_full}/${GNU_ARCH}"
-sudo rm -rf "$uv_dest"
-sudo mkdir -p "$uv_dest"
-sudo tar -xf /tmp/uv.tar.gz -C "$uv_dest" --strip-components=1 \
-  || { echo "uv ${uv_full} extraction failed"; exit 1; }
-sudo touch "/opt/hostedtoolcache/uv/${uv_full}/${GNU_ARCH}.complete"
-rm -f /tmp/uv.tar.gz
+for uv_full in "$uv_08" 0.13.12; do
+  dl "https://github.com/astral-sh/uv/releases/download/${uv_full}/${uv_asset}" -o /tmp/uv.tar.gz \
+    || { echo "uv ${uv_full} download failed"; exit 1; }
+  uv_sha=$(dl "https://github.com/astral-sh/uv/releases/download/${uv_full}/${uv_asset}.sha256" | awk '{print $1}')
+  [ -n "$uv_sha" ] || { echo "uv ${uv_full} checksum fetch failed"; exit 1; }
+  echo "${uv_sha}  /tmp/uv.tar.gz" | sha256sum -c \
+    || { echo "uv ${uv_full} checksum mismatch"; exit 1; }
+  uv_dest="/opt/hostedtoolcache/uv/${uv_full}/${GNU_ARCH}"
+  sudo rm -rf "$uv_dest"
+  sudo mkdir -p "$uv_dest"
+  sudo tar -xf /tmp/uv.tar.gz -C "$uv_dest" --strip-components=1 \
+    || { echo "uv ${uv_full} extraction failed"; exit 1; }
+  sudo touch "/opt/hostedtoolcache/uv/${uv_full}/${GNU_ARCH}.complete"
+  rm -f /tmp/uv.tar.gz
+done
 
 echo "==> Pre-baking GraalVM CE for JDK 25 into the tool cache"
 # The consuming workflows pin distinct versions (25.0.2 on the 25.0 line, 25.1 on
@@ -792,8 +788,18 @@ for requested in "${GRAALVM_JDK25_REQUESTED[@]}"; do
   [ -n "$graalvm_sha" ] || { echo "GraalVM ${requested} checksum fetch failed"; exit 1; }
   echo "${graalvm_sha}  /tmp/graalvm.tar.gz" | sha256sum -c \
     || { echo "GraalVM ${requested} checksum mismatch"; exit 1; }
-  # The cache entry is named `ce` even though the artifact says `community`.
-  toolcache_extract "graalvm-ce-java25-linux" "$entry_version" /tmp/graalvm.tar.gz
+  if [ "$ARCH" = aarch64 ] && [ "$requested" = 25.0.2 ]; then
+    tool_name="graalvm-community-jdk-25.0.2_linux-aarch64_bin"
+    toolcache_extract "$tool_name" "$entry_version" /tmp/graalvm.tar.gz 0
+    graal_entry="/opt/hostedtoolcache/$tool_name/$entry_version/$TOOLCACHE_PLATFORM"
+    legacy_version_dir="/opt/hostedtoolcache/graalvm-ce-java25-linux/$entry_version"
+    sudo mkdir -p "$legacy_version_dir"
+    sudo rm -rf "$legacy_version_dir/$TOOLCACHE_PLATFORM"
+    sudo ln -sr "$graal_entry" "$legacy_version_dir/$TOOLCACHE_PLATFORM"
+    toolcache_mark_complete graalvm-ce-java25-linux "$entry_version"
+  else
+    toolcache_extract graalvm-ce-java25-linux "$entry_version" /tmp/graalvm.tar.gz
+  fi
   rm -f /tmp/graalvm.tar.gz
 done
 
