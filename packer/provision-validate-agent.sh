@@ -195,6 +195,20 @@ echo "==> Validating pre-baked common-tool cache entries"
 # expects, not just that something runnable exists.
 check_toolcache helm 4 helm version --short
 check_toolcache graalvm-ce-java25-linux 25 bin/java --version
+if [ "$ARCH" = aarch64 ]; then
+  graal_entry="/opt/hostedtoolcache/graalvm-community-jdk-25.0.2_linux-aarch64_bin/25.0.2/arm64"
+  [ -f "${graal_entry}.complete" ] || fail "missing GraalVM CE 25.0.2 arm64 marker"
+  mapfile -t graal_children < <(find "$graal_entry" -mindepth 1 -maxdepth 1)
+  [ "${#graal_children[@]}" -eq 1 ] || fail "expected one JDK inside $graal_entry"
+  graal_home=${graal_children[0]}
+  "$graal_home/bin/java" --version || fail "GraalVM CE 25.0.2 arm64 not runnable"
+  graal_legacy="/opt/hostedtoolcache/graalvm-ce-java25-linux/25.0.2/arm64"
+  case "$(readlink "$graal_legacy")" in
+    ""|/*) fail "GraalVM legacy symlink must resolve at the job container tool-cache mount" ;;
+  esac
+  [ -f "${graal_legacy}.complete" ] && [ "$graal_entry" -ef "$graal_legacy" ] \
+    || fail "GraalVM CE 25.0.2 legacy entry must resolve to the same tool-cache directory"
+fi
 
 # setup-kubectl caches a bare binary (tc.cacheFile), so there is no bin/ subtree.
 check_toolcache kubectl 1.35 kubectl version --client
@@ -219,7 +233,11 @@ done
 [ -f "${uv_entry}.complete" ] || fail "missing ${uv_platform}.complete for uv 0.8"
 "${uv_entry}/uv" --version >/dev/null 2>&1 || fail "uv 0.8 not runnable"
 
-echo "  OK: tool cache helm 4.2, kubectl 1.35, protoc v25.6, uv 0.8, GraalVM CE 25 ($TOOLCACHE_PLATFORM)"
+uv_entry="/opt/hostedtoolcache/uv/0.13.12/${uv_platform}"
+[ -f "${uv_entry}.complete" ] || fail "missing uv 0.13.12 (${uv_platform}) marker"
+[ "$("$uv_entry/uv" --version | cut -d' ' -f1,2)" = "uv 0.13.12" ] || fail "expected uv 0.13.12 (${uv_platform})"
+
+echo "  OK: tool cache helm 4.2, kubectl 1.35, protoc v25.6, uv 0.8 and 0.13.12, GraalVM CE 25 ($TOOLCACHE_PLATFORM)"
 
 echo "==> Validating Go build cache helper"
 GOCACHEPROG_HELPER=/usr/local/bin/runs-fleet-gocacheprog
