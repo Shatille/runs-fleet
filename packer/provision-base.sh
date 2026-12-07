@@ -737,8 +737,9 @@ uv_asset="uv-${GNU_ARCH}-unknown-linux-gnu.tar.gz"
 for uv_full in "$uv_08" 0.13.12; do
   dl "https://github.com/astral-sh/uv/releases/download/${uv_full}/${uv_asset}" -o /tmp/uv.tar.gz \
     || { echo "uv ${uv_full} download failed"; exit 1; }
-  uv_sha=$(dl "https://github.com/astral-sh/uv/releases/download/${uv_full}/${uv_asset}.sha256" | awk '{print $1}')
-  [ -n "$uv_sha" ] || { echo "uv ${uv_full} checksum fetch failed"; exit 1; }
+  uv_checksum=$(dl "https://github.com/astral-sh/uv/releases/download/${uv_full}/${uv_asset}.sha256") \
+    || { echo "uv ${uv_full} checksum fetch failed"; exit 1; }
+  read -r uv_sha _ <<< "$uv_checksum"
   echo "${uv_sha}  /tmp/uv.tar.gz" | sha256sum -c \
     || { echo "uv ${uv_full} checksum mismatch"; exit 1; }
   uv_dest="/opt/hostedtoolcache/uv/${uv_full}/${GNU_ARCH}"
