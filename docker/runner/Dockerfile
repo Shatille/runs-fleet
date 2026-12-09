@@ -44,6 +44,8 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build \
     -ldflags "-s -w" \
     -o /bin/runs-fleet-gocacheprog ./cmd/gocacheprog
 
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -ldflags "-s -w" -o /bin/runs-fleet-testbox ./cmd/testbox
+
 # Stage 2: Official GitHub Actions runner base
 # Provides: actions-runner at /home/runner, Node.js externals, sudo, common
 # workflow tooling. Docker tooling is replaced below with apt-managed packages
@@ -161,6 +163,7 @@ RUN chmod +x /usr/local/bin/runs-fleet-buildx-shim
 COPY --from=builder /bin/runs-fleet-mirror-proxy /usr/local/bin/runs-fleet-mirror-proxy
 RUN chmod +x /usr/local/bin/runs-fleet-mirror-proxy
 
+COPY --from=builder /bin/runs-fleet-testbox /usr/local/bin/runs-fleet-testbox
 COPY --from=builder /bin/runs-fleet-gocacheprog /usr/local/bin/runs-fleet-gocacheprog
 RUN chmod +x /usr/local/bin/runs-fleet-gocacheprog
 

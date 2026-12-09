@@ -424,3 +424,7 @@ requires setting all of them; a partial configuration fails at startup.
 | `RUNS_FLEET_ADMIN_OIDC_GROUPS_CLAIM` | `groups` | ID token claim name holding the user's groups. Keycloak/Okta use `groups`; Auth0 commonly namespaces it (e.g. `https://example.com/groups`); Google has none |
 | `RUNS_FLEET_ADMIN_SESSION_SECRET` | | HMAC signing key for the admin session cookie. Generate with e.g. `openssl rand -base64 32` |
 | `RUNS_FLEET_ADMIN_SESSION_TTL_MINUTES` | `480` | Admin session lifetime. No refresh: once expired, the user logs in again |
+
+## TestBox
+
+The optional MCP endpoint lets authorized coding agents use single-job EC2 test environments. See [TestBox setup and agent workflow](TESTBOX.md) for the identity-provider claims, network requirements, and configuration variables.

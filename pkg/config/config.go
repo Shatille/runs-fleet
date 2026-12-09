@@ -19,7 +19,8 @@ import (
 
 // Config holds all application configuration loaded from environment variables.
 type Config struct {
-	AWSRegion string
+	TestboxTable string
+	AWSRegion    string
 
 	GitHubWebhookSecret string
 	GitHubAppID         string
@@ -251,6 +252,7 @@ func Load() (*Config, error) {
 
 		ShutdownDrainDelay: time.Duration(getEnvIntDefault("RUNS_FLEET_SHUTDOWN_DRAIN_DELAY_SECONDS", 5)) * time.Second,
 
+		TestboxTable:           getEnv("RUNS_FLEET_TESTBOX_TABLE", ""),
 		OIDCIssuerURL:          getEnv("RUNS_FLEET_ADMIN_OIDC_ISSUER_URL", ""),
 		OIDCClientID:           getEnv("RUNS_FLEET_ADMIN_OIDC_CLIENT_ID", ""),
 		OIDCClientSecret:       getEnv("RUNS_FLEET_ADMIN_OIDC_CLIENT_SECRET", ""),
