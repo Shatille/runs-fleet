@@ -48,7 +48,12 @@ func TestGuestTransport(t *testing.T) {
 			_, _ = io.WriteString(w, `{"id":"cmd","kind":"run","command":"echo hello"}`)
 			return
 		}
-		b, _ := io.ReadAll(r.Body)
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("reading relayed result: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
 		result = string(b)
 	}))
 	defer server.Close()
