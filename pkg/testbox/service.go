@@ -30,6 +30,7 @@ var (
 // Box persists the immutable owner and instance binding across MCP connections.
 type Box struct {
 	NextPoll        int64  `json:"-"`
+	MissingSince    int64  `json:"-" dynamodbav:",omitempty"`
 	PollState       string `json:"-"`
 	EnqueuedJob     int64  `json:"-"`
 	ID              string `json:"id" dynamodbav:"id"`
@@ -50,9 +51,11 @@ type Box struct {
 
 // Observation records workflow and runner state from the provisioning backend.
 type Observation struct {
-	RunID       int64
-	Instance    string
-	Ready, Done bool
+	RunID                            int64
+	Instance                         string
+	InstanceChecked, InstanceMissing bool
+	Ready, Done                      bool
+	Reason                           string
 }
 
 // Store conditionally replaces records at a known version.
@@ -237,7 +240,7 @@ func (s *Service) Refresh(ctx context.Context, b Box) (Box, error) {
 		})
 	}
 	view, err := s.Fleet.Observe(ctx, b)
-	if err != nil {
+	if err != nil && !view.InstanceChecked {
 		return b, err
 	}
 	if view.RunID == 0 && b.RunID == 0 && b.State == Starting && now.Sub(time.Unix(b.DispatchAt, 0)) >= 2*time.Minute {
@@ -257,7 +260,8 @@ func (s *Service) Refresh(ctx context.Context, b Box) (Box, error) {
 		}
 		return s.dispatch(ctx, claimed)
 	}
-	return s.change(ctx, b.ID, func(cur *Box) error { return cur.observe(view, now) })
+	saved, saveErr := s.change(ctx, b.ID, func(cur *Box) error { return cur.observe(view, now) })
+	return saved, errors.Join(err, saveErr)
 }
 
 func (b *Box) observe(view Observation, now time.Time) error {
@@ -278,9 +282,22 @@ func (b *Box) observe(view Observation, now time.Time) error {
 		}
 		b.Instance = view.Instance
 	}
+	if view.InstanceChecked {
+		if !view.InstanceMissing {
+			b.MissingSince = 0
+		} else if b.MissingSince == 0 {
+			b.MissingSince = now.Unix()
+		} else if !view.Done && now.Sub(time.Unix(b.MissingSince, 0)) >= 3*time.Minute {
+			view.Done = true
+			view.Reason = "bound instance no longer exists"
+		}
+	}
 	if view.Done {
 		b.State = Stopping
-		b.Reason = "workflow completed"
+		b.Reason = view.Reason
+		if b.Reason == "" {
+			b.Reason = "workflow completed"
+		}
 	} else if view.Ready && b.Instance != "" && b.State == Starting {
 		b.State = Ready
 		b.Activity = now.Unix()

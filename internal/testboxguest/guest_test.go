@@ -73,6 +73,15 @@ func TestWorkspace(t *testing.T) {
 }
 
 func TestCancelWhileBusy(t *testing.T) {
+	tools := t.TempDir()
+	row := "98 42.5 guest"
+	if linuxGuest {
+		row = "98 42.5 1024 guest"
+	}
+	if err := os.WriteFile(filepath.Join(tools, "ps"), []byte("#!/bin/sh\nprintf '%s\\n' '"+row+"'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
 	g := New(t.TempDir())
 	done := make(chan Result, 1)
 	go func() {
@@ -88,8 +97,24 @@ func TestCancelWhileBusy(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond * 10)
 	}
-	if r := g.Do(context.Background(), Request{ID: "obs", Kind: "host_stats"}); r.Code != 0 {
-		t.Fatal(r)
+	r := g.Do(t.Context(), Request{ID: "obs", Kind: "host_stats"})
+	if r.Code != 0 || r.HostStats == nil {
+		t.Fatalf("host snapshot unavailable: %s", r.Output)
+	}
+	stats := r.HostStats
+	if stats.DiskAvailableBytes == 0 || len(stats.Processes) == 0 || len(stats.Processes) > 16 {
+		t.Fatal(stats)
+	}
+	for n, p := range stats.Processes {
+		if p.PID <= 0 || p.Command == "" || (n > 0 && p.CPUPercent > stats.Processes[n-1].CPUPercent) {
+			t.Fatal(p)
+		}
+		if linuxGuest && p.RSSKiB == nil {
+			t.Fatalf("missing RSS for process %d", p.PID)
+		}
+	}
+	if linuxGuest && (stats.MemoryAvailableBytes == nil || len(stats.LoadAverage) != 3) {
+		t.Fatal(stats)
 	}
 	if r := g.Do(context.Background(), Request{ID: "stop", Kind: "cancel", Target: "job"}); r.Code != 0 {
 		t.Fatal(r)
@@ -109,5 +134,13 @@ func TestLimitsCombinedOutput(t *testing.T) {
 	r := g.Do(t.Context(), Request{ID: "large", Kind: "run", Command: "head -c 1500000 /dev/zero"})
 	if !r.Truncated || len(r.Output) != MaxOutput {
 		t.Fatalf("captured %d bytes, truncated=%v", len(r.Output), r.Truncated)
+	}
+}
+
+func TestRankedProcessesOnLargeHost(t *testing.T) {
+	rows := strings.Repeat("1 0.0 300 background\n", 65000) + "99 98.5 4096 last busy process\n"
+	procs, err := rankProcesses(strings.NewReader(rows), true)
+	if err != nil || len(procs) != 16 || cap(procs) != 16 || procs[0].PID != 99 || procs[0].Command != "last busy process" || *procs[0].RSSKiB != 4096 {
+		t.Fatal(procs, err)
 	}
 }
