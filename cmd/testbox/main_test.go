@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,19 @@ import (
 	"testing"
 	"time"
 )
+
+func TestExchangeRejectsTruncatedResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "10")
+		_, _ = io.WriteString(w, "part")
+	}))
+	defer server.Close()
+
+	data, err := exchange(t.Context(), server.Client(), http.MethodGet, server.URL, nil, 100)
+	if data != nil || !errors.Is(err, io.ErrUnexpectedEOF) || !strings.Contains(err.Error(), "GET") {
+		t.Fatalf("truncated response returned data %q and error %v", data, err)
+	}
+}
 
 func TestGuestTransport(t *testing.T) {
 	sock := filepath.Join(t.TempDir(), "s")

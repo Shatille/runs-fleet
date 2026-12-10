@@ -146,5 +146,8 @@ func exchange(ctx context.Context, c *http.Client, method, url string, body []by
 	if int64(len(data)) > limit {
 		return nil, errors.New("transfer exceeds size limit")
 	}
-	return data, err
+	if err != nil {
+		return nil, fmt.Errorf("%s transfer response read failed: %w", method, err)
+	}
+	return data, nil
 }
