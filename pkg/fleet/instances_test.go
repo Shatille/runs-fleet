@@ -240,7 +240,7 @@ func TestRAMFloor_NoSubFourGiBSelectable(t *testing.T) {
 	// Every 2-vCPU-or-larger entry is >= 4 GiB: this is the tier a cpu>=2 request
 	// selects, so it must never include a 1-2 GiB box. (1-vCPU *.medium entries like
 	// c7g.medium at 2 GiB remain — they only match explicit cpu=1 and are out of scope.)
-	for _, inst := range InstanceCatalog {
+	for _, inst := range Catalog() {
 		if inst.CPU >= 2 && inst.RAM < 4 {
 			t.Errorf("catalog contains sub-4GiB %d-vCPU type %q (%v GiB); RAM floor violated", inst.CPU, inst.Type, inst.RAM)
 		}
@@ -373,7 +373,7 @@ func TestDefaultFamilies_NoBurstableByDefault(t *testing.T) {
 	t.Parallel()
 
 	burstable := map[string]bool{}
-	for _, inst := range InstanceCatalog {
+	for _, inst := range Catalog() {
 		if burstableFamily.MatchString(inst.Family) {
 			burstable[inst.Family] = true
 		}

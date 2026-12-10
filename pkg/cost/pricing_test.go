@@ -80,9 +80,9 @@ func TestPriceFetcher_GetPrice_APIError_FallsBackToHardcoded(t *testing.T) {
 		t.Fatalf("GetPrice() error = %v, expected fallback to hard-coded price", err)
 	}
 
-	// Should fall back to hard-coded price for t4g.medium
-	if price != 0.0336 {
-		t.Errorf("GetPrice() = %v, want fallback price 0.0336", price)
+	// Should fall back to the seed rate for t4g.medium
+	if want := cost.GetInstancePrice("t4g.medium"); price != want {
+		t.Errorf("GetPrice() = %v, want fallback price %v", price, want)
 	}
 }
 
@@ -103,8 +103,8 @@ func TestPriceFetcher_GetPrice_NoPriceList_FallsBackToHardcoded(t *testing.T) {
 	}
 
 	// Should fall back to hard-coded price
-	if price != 0.0336 {
-		t.Errorf("GetPrice() = %v, want fallback price 0.0336", price)
+	if want := cost.GetInstancePrice("t4g.medium"); price != want {
+		t.Errorf("GetPrice() = %v, want fallback price %v", price, want)
 	}
 }
 
@@ -190,8 +190,8 @@ func TestPriceFetcher_GetPrice_MalformedJSON(t *testing.T) {
 		t.Fatalf("GetPrice() error = %v, expected fallback", err)
 	}
 
-	if price != 0.0336 {
-		t.Errorf("GetPrice() = %v, want fallback price 0.0336", price)
+	if want := cost.GetInstancePrice("t4g.medium"); price != want {
+		t.Errorf("GetPrice() = %v, want fallback price %v", price, want)
 	}
 }
 
@@ -386,4 +386,41 @@ func TestPriceFetcher_FallbackLatchExpires(t *testing.T) {
 	if got != 0.5 {
 		t.Errorf("price = %v, want the recovered live 0.5", got)
 	}
+}
+
+func TestPriceFetcher_FetchOnDemandBypassesCacheAndLatch(t *testing.T) {
+	calls := 0
+	mockClient := &mockPricingClient{
+		getProductsFunc: func(_ context.Context, _ *pricing.GetProductsInput, _ ...func(*pricing.Options)) (*pricing.GetProductsOutput, error) {
+			calls++
+			switch calls {
+			case 1:
+				return nil, errors.New("API error")
+			case 2:
+				return &pricing.GetProductsOutput{PriceList: []string{onDemandPriceJSON("1.5")}}, nil
+			default:
+				return &pricing.GetProductsOutput{PriceList: []string{onDemandPriceJSON("2.5")}}, nil
+			}
+		},
+	}
+	pf := cost.NewPriceFetcherWithClient(mockClient, "ap-northeast-1")
+
+	if _, err := pf.FetchOnDemand(context.Background(), "c7g.xlarge"); err == nil {
+		t.Fatal("FetchOnDemand() error = nil, want the API error")
+	}
+	got, err := pf.FetchOnDemand(context.Background(), "c7g.xlarge")
+	if err != nil || got != 1.5 {
+		t.Fatalf("FetchOnDemand() = %v, %v; want 1.5", got, err)
+	}
+	price, err := pf.GetPrice(context.Background(), "c7g.xlarge")
+	if err != nil {
+		t.Fatalf("GetPrice() error = %v", err)
+	}
+	if price != 2.5 {
+		t.Errorf("GetPrice() = %v, want 2.5: FetchOnDemand must neither latch the fallback nor fill the cache", price)
+	}
+}
+
+func onDemandPriceJSON(usd string) string {
+	return `{"terms":{"OnDemand":{"sku":{"priceDimensions":{"dim":{"pricePerUnit":{"USD":"` + usd + `"}}}}}}}`
 }

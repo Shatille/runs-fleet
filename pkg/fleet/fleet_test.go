@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,6 +41,7 @@ type mockEC2Client struct {
 	DescribeFleetInstancesFunc        func(ctx context.Context, params *ec2.DescribeFleetInstancesInput, optFns ...func(*ec2.Options)) (*ec2.DescribeFleetInstancesOutput, error)
 	DescribeSpotPriceHistoryFunc      func(ctx context.Context, params *ec2.DescribeSpotPriceHistoryInput, optFns ...func(*ec2.Options)) (*ec2.DescribeSpotPriceHistoryOutput, error)
 	DescribeInstanceTypeOfferingsFunc func(ctx context.Context, params *ec2.DescribeInstanceTypeOfferingsInput, optFns ...func(*ec2.Options)) (*ec2.DescribeInstanceTypeOfferingsOutput, error)
+	DescribeInstanceTypesFunc         func(ctx context.Context, params *ec2.DescribeInstanceTypesInput, optFns ...func(*ec2.Options)) (*ec2.DescribeInstanceTypesOutput, error)
 	DescribeInstancesFunc             func(ctx context.Context, params *ec2.DescribeInstancesInput, optFns ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error)
 	DescribeSubnetsFunc               func(ctx context.Context, params *ec2.DescribeSubnetsInput, optFns ...func(*ec2.Options)) (*ec2.DescribeSubnetsOutput, error)
 	RunInstancesFunc                  func(ctx context.Context, params *ec2.RunInstancesInput, optFns ...func(*ec2.Options)) (*ec2.RunInstancesOutput, error)
@@ -107,6 +109,13 @@ func (m *mockEC2Client) DescribeInstanceTypeOfferings(ctx context.Context, param
 			{InstanceType: types.InstanceTypeC6iXlarge},
 		},
 	}, nil
+}
+
+func (m *mockEC2Client) DescribeInstanceTypes(ctx context.Context, params *ec2.DescribeInstanceTypesInput, optFns ...func(*ec2.Options)) (*ec2.DescribeInstanceTypesOutput, error) {
+	if m.DescribeInstanceTypesFunc != nil {
+		return m.DescribeInstanceTypesFunc(ctx, params, optFns...)
+	}
+	return &ec2.DescribeInstanceTypesOutput{}, nil
 }
 
 func (m *mockEC2Client) DescribeInstances(ctx context.Context, params *ec2.DescribeInstancesInput, optFns ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error) {
@@ -2620,5 +2629,58 @@ func TestCreateOnDemandInstance_DedupesSubnetsByAZ(t *testing.T) {
 			t.Fatalf("AZ %s retried with a second same-AZ subnet; subnets tried: %v", az, triedSubnets)
 		}
 		azSeen[az] = true
+	}
+}
+
+func TestLaunchLearnsTypeAbsentFromSnapshot(t *testing.T) {
+	swapCatalogForTest(t, newCatalog(seedCatalog))
+
+	var lookups atomic.Int32
+	var fleetInput *ec2.CreateFleetInput
+	var runInput *ec2.RunInstancesInput
+	mock := &mockEC2Client{
+		DescribeInstanceTypesFunc: func(_ context.Context, params *ec2.DescribeInstanceTypesInput, _ ...func(*ec2.Options)) (*ec2.DescribeInstanceTypesOutput, error) {
+			lookups.Add(1)
+			if !slices.Equal(params.InstanceTypes, []types.InstanceType{"t9g.medium"}) {
+				t.Errorf("looked up %v, want [t9g.medium]", params.InstanceTypes)
+			}
+			return &ec2.DescribeInstanceTypesOutput{InstanceTypes: []types.InstanceTypeInfo{armInfo("t9g.medium", 2, 4)}}, nil
+		},
+		DescribeInstanceTypeOfferingsFunc: func(_ context.Context, _ *ec2.DescribeInstanceTypeOfferingsInput, _ ...func(*ec2.Options)) (*ec2.DescribeInstanceTypeOfferingsOutput, error) {
+			return &ec2.DescribeInstanceTypeOfferingsOutput{InstanceTypeOfferings: []types.InstanceTypeOffering{{InstanceType: "t9g.medium"}}}, nil
+		},
+		CreateFleetFunc: func(_ context.Context, params *ec2.CreateFleetInput, _ ...func(*ec2.Options)) (*ec2.CreateFleetOutput, error) {
+			fleetInput = params
+			return &ec2.CreateFleetOutput{Instances: []types.CreateFleetInstance{{InstanceIds: []string{testInstanceID}}}}, nil
+		},
+		RunInstancesFunc: func(_ context.Context, params *ec2.RunInstancesInput, _ ...func(*ec2.Options)) (*ec2.RunInstancesOutput, error) {
+			runInput = params
+			return &ec2.RunInstancesOutput{Instances: []types.Instance{{InstanceId: aws.String(testInstanceID)}}}, nil
+		},
+	}
+	m := &Manager{ec2Client: mock, config: &config.Config{LaunchTemplateName: "runs-fleet-runner"}}
+
+	if _, err := m.CreateFleet(context.Background(), &LaunchSpec{RunID: 1, InstanceType: "t9g.medium", InstanceTypes: []string{"t9g.medium"}, SubnetID: "subnet-1"}); err != nil {
+		t.Fatalf("CreateFleet() error = %v", err)
+	}
+	if fleetInput == nil || len(fleetInput.LaunchTemplateConfigs) != 1 {
+		t.Fatalf("CreateFleet input = %+v", fleetInput)
+	}
+	if got := aws.ToString(fleetInput.LaunchTemplateConfigs[0].LaunchTemplateSpecification.LaunchTemplateName); got != arm64Template {
+		t.Errorf("launch template = %q, want runs-fleet-runner-arm64", got)
+	}
+	if got := lookups.Load(); got != 1 {
+		t.Errorf("DescribeInstanceTypes calls = %d, want 1", got)
+	}
+
+	swapCatalogForTest(t, newCatalog(seedCatalog))
+	if _, err := m.CreateOnDemandInstance(context.Background(), &LaunchSpec{RunID: 1, InstanceType: "t9g.medium", SubnetID: "subnet-1"}); err != nil {
+		t.Fatalf("CreateOnDemandInstance() error = %v", err)
+	}
+	if got := aws.ToString(runInput.LaunchTemplate.LaunchTemplateName); got != arm64Template {
+		t.Errorf("launch template = %q, want runs-fleet-runner-arm64", got)
+	}
+	if got := lookups.Load(); got != 2 {
+		t.Errorf("DescribeInstanceTypes calls = %d, want 2", got)
 	}
 }

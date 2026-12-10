@@ -234,7 +234,7 @@ func TestEBSHourlyCostIsProportionalToVolumeSize(t *testing.T) {
 // fleet by an order of magnitude -- just quieter.
 func TestEveryCatalogFamilyIsPricedExplicitly(t *testing.T) {
 	seen := map[string]bool{}
-	for _, spec := range fleet.InstanceCatalog {
+	for _, spec := range fleet.Catalog() {
 		if seen[spec.Family] {
 			continue
 		}

@@ -132,6 +132,7 @@ type EC2API interface {
 	StopInstances(ctx context.Context, params *ec2.StopInstancesInput, optFns ...func(*ec2.Options)) (*ec2.StopInstancesOutput, error)
 	TerminateInstances(ctx context.Context, params *ec2.TerminateInstancesInput, optFns ...func(*ec2.Options)) (*ec2.TerminateInstancesOutput, error)
 	CreateTags(ctx context.Context, params *ec2.CreateTagsInput, optFns ...func(*ec2.Options)) (*ec2.CreateTagsOutput, error)
+	DescribeInstanceTypes(ctx context.Context, params *ec2.DescribeInstanceTypesInput, optFns ...func(*ec2.Options)) (*ec2.DescribeInstanceTypesOutput, error)
 }
 
 // PoolInstance represents an EC2 instance in a pool.
@@ -147,7 +148,7 @@ type PoolInstance struct {
 	// RUNNING instance carrying this can never serve a new assignment.
 	Assigned bool
 
-	// Spec from InstanceCatalog lookup (populated for multi-spec pool matching)
+	// Spec from the instance catalog lookup (populated for multi-spec pool matching)
 	CPU    int
 	RAM    float64
 	Arch   string
@@ -157,7 +158,7 @@ type PoolInstance struct {
 
 // matchesFlexibleSpec checks if this instance matches the given flexible spec requirements.
 // Returns true if spec is nil (legacy behavior: any instance matches).
-// Returns false if instance type is not in InstanceCatalog (CPU=0) when spec is provided.
+// Returns false if instance type is not in the instance catalog (CPU=0) when spec is provided.
 func (p PoolInstance) matchesFlexibleSpec(spec *fleet.FlexibleSpec) bool {
 	if spec == nil {
 		return true
@@ -953,6 +954,17 @@ func (m *Manager) getPoolInstances(ctx context.Context, poolName string) ([]Pool
 		return nil, fmt.Errorf("failed to describe instances: %w", err)
 	}
 
+	var instanceTypes []string
+	for _, reservation := range output.Reservations {
+		for _, inst := range reservation.Instances {
+			instanceTypes = append(instanceTypes, string(inst.InstanceType))
+		}
+	}
+	if err := fleet.EnsureInstanceTypes(ctx, m.ec2Client, instanceTypes); err != nil {
+		poolLog.Warn(ctx, "instance type lookup failed, spec matching may fail",
+			slog.String("error", err.Error()))
+	}
+
 	var instances []PoolInstance
 	for _, reservation := range output.Reservations {
 		for _, inst := range reservation.Instances {
@@ -973,7 +985,7 @@ func (m *Manager) getPoolInstances(ctx context.Context, poolName string) ([]Pool
 				}
 			}
 
-			// Populate spec fields from InstanceCatalog for multi-spec pool matching
+			// Populate spec fields from the instance catalog for multi-spec pool matching
 			if spec, ok := fleet.GetInstanceSpec(instanceType); ok {
 				instance.CPU = spec.CPU
 				instance.RAM = spec.RAM
@@ -1859,8 +1871,9 @@ func resolvePoolInstanceTypes(ctx context.Context, poolConfig *db.PoolConfig) ([
 			// Fall back to a pinned InstanceType if one exists. Ephemeral pools no
 			// longer pin one (they carry only the flexible spec), so this only helps
 			// legacy admin-created pools; for ephemeral pools an unsatisfiable spec
-			// yields no launch this cycle (resolution is deterministic over a static
-			// catalog, so this effectively never triggers).
+			// yields no launch this cycle. The catalog only grows, but the default
+			// families follow the newest generations, so a spec that resolved once
+			// can stop resolving.
 			if poolConfig.InstanceType != "" {
 				return []string{poolConfig.InstanceType}, poolConfig.Arch
 			}

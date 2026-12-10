@@ -313,11 +313,11 @@ Target: ~$55-65/month for 100 jobs/day @ 10 min avg runtime
 Compare to GitHub hosted runners: $80/month
 
 **Cost reporting caveats (pkg/cost/):**
-- Fallback pricing is a per-vCPU rate per family (ap-northeast-1 list prices),
-  used only when the live Pricing API is unavailable; burstable families are
-  priced per type because their tiers do not scale with vCPU
+- Fallback pricing is a per-vCPU rate per family, refreshed daily from the
+  Pricing API for the orchestrator's region (`cost.RefreshRates`); burstable
+  families are priced per type because their tiers do not scale with vCPU. The
+  compiled-in table (ap-northeast-1 list prices) is only a cold-start seed
 - 70% spot discount is a fixed assumption, used only when no live spot price
-- Regional price variations not included (rates assume ap-northeast-1)
 - Data transfer and S3 request costs excluded
 - Estimates only, not exact billing
 

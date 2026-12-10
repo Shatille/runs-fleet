@@ -44,7 +44,7 @@ type archVcpu struct {
 func runnerArchVcpuCombos() []archVcpu {
 	seen := make(map[archVcpu]bool)
 	combos := make([]archVcpu, 0)
-	for _, spec := range fleet.InstanceCatalog {
+	for _, spec := range fleet.Catalog() {
 		k := archVcpu{arch: spec.Arch, vcpu: spec.CPU}
 		if seen[k] {
 			continue

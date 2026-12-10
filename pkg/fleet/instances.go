@@ -2,6 +2,7 @@
 package fleet
 
 import (
+	"slices"
 	"sort"
 	"strings"
 )
@@ -16,9 +17,10 @@ type InstanceSpec struct {
 	Gen    int     // Instance generation (e.g., 7 for c7g, 8 for c8g)
 }
 
-// InstanceCatalog contains specifications for supported EC2 instance types.
-// This catalog is used for flexible instance type selection based on CPU/RAM requirements.
-var InstanceCatalog = []InstanceSpec{
+// seedCatalog is the catalog a process serves until RefreshCatalog has
+// discovered the region's instance types, and the floor every later snapshot
+// keeps. It is frozen: new instance types arrive through discovery, not here.
+var seedCatalog = []InstanceSpec{
 	// ARM64 (Graviton2) - General Purpose (4th gen)
 	// t4g.micro (1 GiB) and t4g.small (2 GiB) are intentionally excluded: they are
 	// too small for real CI (a cpu=2 job with no ram= would otherwise resolve to the
@@ -262,19 +264,9 @@ var InstanceCatalog = []InstanceSpec{
 	{Type: "r8a.48xlarge", CPU: 192, RAM: 1536, Arch: "amd64", Family: "r8a", Gen: 8},
 }
 
-// instanceCatalogByType provides O(1) lookup by instance type.
-var instanceCatalogByType map[string]InstanceSpec
-
-func init() {
-	instanceCatalogByType = make(map[string]InstanceSpec, len(InstanceCatalog))
-	for _, spec := range InstanceCatalog {
-		instanceCatalogByType[spec.Type] = spec
-	}
-}
-
 // GetInstanceSpec returns the specification for a given instance type.
 func GetInstanceSpec(instanceType string) (InstanceSpec, bool) {
-	spec, ok := instanceCatalogByType[instanceType]
+	spec, ok := currentCatalog().byType[instanceType]
 	return spec, ok
 }
 
@@ -345,7 +337,7 @@ func containsIgnoreCase(slice []string, target string) bool {
 func ResolveInstanceTypes(spec FlexibleSpec) []string {
 	var matches []InstanceSpec
 
-	for _, inst := range InstanceCatalog {
+	for _, inst := range currentCatalog().specs {
 		// Check architecture
 		if spec.Arch != "" && inst.Arch != spec.Arch {
 			continue
@@ -392,7 +384,7 @@ func ResolveInstanceTypes(spec FlexibleSpec) []string {
 	// Sort by CPU count (ascending) for better spot availability
 	// Smaller instances are generally more available.
 	// Ties sort amd64 first, then in catalog order: on-demand launches use only
-	// the first entry, so append new families after existing ones.
+	// the first entry, so mergeCatalog appends new types after existing ones.
 	sort.SliceStable(matches, func(i, j int) bool {
 		if matches[i].CPU != matches[j].CPU {
 			return matches[i].CPU < matches[j].CPU
@@ -411,32 +403,21 @@ func ResolveInstanceTypes(spec FlexibleSpec) []string {
 	return result
 }
 
-// DefaultFlexibleFamilies returns the default instance families for an architecture.
-// When arch is empty, returns both ARM64 and AMD64 families for maximum spot diversification.
-// Includes newer generations (8th gen, 9th gen Graviton) which may not be available in
-// all regions. x86 high-memory families (r6i/r7i/r8i/r8a) are opt-in only.
-// Burstable families (t3/t4g/t8i) stay in the catalog for explicit family= opt-in but are
-// excluded here: price-weighted selection made t3.medium dominate warm pools (a benchmark
-// measured CI 2.25x slower on it), so an unconstrained request must not land on one.
+// DefaultFlexibleFamilies returns the families an unconstrained request may
+// land on, derived from the current catalog by defaultFamilies. For an empty or
+// unrecognised arch, both architectures' families are returned.
 func DefaultFlexibleFamilies(arch string) []string {
-	switch arch {
-	case archAMD64:
-		return []string{"c6i", "c7i", "m6i", "m7i", "c8i", "m8i", "c8a", "m8a"}
-	case "arm64":
-		return []string{"c8g", "m8g", "r8g", "c7g", "m7g", "c9g", "m9g"}
-	default:
-		// No arch preference - include both for diversification
-		return []string{
-			"c8g", "m8g", "r8g", "c7g", "m7g", "c9g", "m9g",
-			"c6i", "c7i", "m6i", "m7i", "c8i", "m8i", "c8a", "m8a",
-		}
+	defaults := currentCatalog().defaults
+	if families, ok := defaults[arch]; ok {
+		return slices.Clone(families)
 	}
+	return slices.Clone(defaults[""])
 }
 
 // GetInstanceArch returns the architecture for a given instance type.
 // Returns empty string if the instance type is not in the catalog.
 func GetInstanceArch(instanceType string) string {
-	if spec, ok := instanceCatalogByType[instanceType]; ok {
+	if spec, ok := currentCatalog().byType[instanceType]; ok {
 		return spec.Arch
 	}
 	return ""
