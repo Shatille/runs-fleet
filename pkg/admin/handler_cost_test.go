@@ -20,6 +20,8 @@ const testArchARM64 = "arm64"
 // CompletedOnly predicate the cost endpoints send.
 var testCompletedAt = time.Now().UTC()
 
+var t4gMediumHourly = cost.GetInstancePrice("t4g.medium")
+
 type mockCostDB struct {
 	jobs      []db.AdminJobEntry
 	err       error
@@ -309,9 +311,9 @@ func TestCostHandler_UnitCostPerMinuteInEveryAggregate(t *testing.T) {
 	t.Parallel()
 
 	now := time.Now().UTC()
-	// Two on-demand t4g.medium hours ($0.0336/hr) => 120 billable minutes for
-	// $0.0672, a unit price of $0.00056/min in every grouping.
-	const wantPerMin = 0.0336 / 60
+	// Two on-demand t4g.medium hours => 120 billable minutes, so the unit price
+	// is the hourly rate / 60 in every grouping.
+	wantPerMin := t4gMediumHourly / 60
 	mockDB := &mockCostDB{jobs: []db.AdminJobEntry{
 		{JobID: 1, Repo: "org/api", Pool: "default", InstanceType: "t4g.medium", DurationSeconds: 3600, Status: string(db.JobStatusCompleted), CreatedAt: now, CompletedAt: testCompletedAt},
 		{JobID: 2, Repo: "org/api", Pool: "default", InstanceType: "t4g.medium", DurationSeconds: 3600, Status: string(db.JobStatusCompleted), CreatedAt: now, CompletedAt: testCompletedAt},
@@ -732,7 +734,7 @@ func TestCostHandler_Daily(t *testing.T) {
 		{JobID: 2, InstanceType: "t4g.medium", DurationSeconds: 3600, Status: string(db.JobStatusCompleted), CreatedAt: now, CompletedAt: testCompletedAt},
 	}}
 
-	// nil pricers -> hard-coded fallback (t4g.medium = $0.0336/hr on-demand).
+	// nil pricers -> seed fallback rate for t4g.medium on-demand.
 	handler := NewCostHandler(mockDB, NewAuthMiddleware(""), nil, nil)
 	mux := http.NewServeMux()
 	handler.RegisterRoutes(mux)
@@ -765,8 +767,8 @@ func TestCostHandler_Daily(t *testing.T) {
 	if totalJobs != 2 {
 		t.Errorf("summed job_count = %d, want 2", totalJobs)
 	}
-	if !approx(totalCost, 2*0.0336) {
-		t.Errorf("summed total_cost = %f, want %f", totalCost, 2*0.0336)
+	if !approx(totalCost, 2*t4gMediumHourly) {
+		t.Errorf("summed total_cost = %f, want %f", totalCost, 2*t4gMediumHourly)
 	}
 	if _, ok := byDate[monthStart.Format("2006-01-02")]; !ok {
 		t.Errorf("missing bucket for month start %s", monthStart.Format("2006-01-02"))
@@ -839,12 +841,12 @@ func TestCostHandler_ByPool(t *testing.T) {
 	if !approx(byName["default"].SpotPercent, 50) {
 		t.Errorf("default spot_percent = %f, want 50", byName["default"].SpotPercent)
 	}
-	// default = one on-demand ($0.0336) + one spot ($0.0336 * 0.3 = $0.01008).
-	if !approx(byName["default"].TotalCost, 0.0336+0.0336*(1-cost.SpotDiscount)) {
+	// default = one on-demand hour + one spot hour at the fixed spot discount.
+	if !approx(byName["default"].TotalCost, t4gMediumHourly+t4gMediumHourly*(1-cost.SpotDiscount)) {
 		t.Errorf("default total_cost = %f", byName["default"].TotalCost)
 	}
-	if !approx(byName["cold-start"].TotalCost, 0.0336) {
-		t.Errorf("cold-start total_cost = %f, want 0.0336", byName["cold-start"].TotalCost)
+	if !approx(byName["cold-start"].TotalCost, t4gMediumHourly) {
+		t.Errorf("cold-start total_cost = %f, want %f", byName["cold-start"].TotalCost, t4gMediumHourly)
 	}
 }
 
@@ -893,8 +895,8 @@ func TestCostHandler_ByRepository(t *testing.T) {
 	if !approx(byName["org/api"].SpotPercent, 50) {
 		t.Errorf("org/api spot_percent = %f, want 50", byName["org/api"].SpotPercent)
 	}
-	// org/api = one on-demand ($0.0336) + one spot ($0.0336 * 0.3 = $0.01008).
-	wantAPI := 0.0336 + 0.0336*(1-cost.SpotDiscount)
+	// org/api = one on-demand hour + one spot hour at the fixed spot discount.
+	wantAPI := t4gMediumHourly + t4gMediumHourly*(1-cost.SpotDiscount)
 	if !approx(byName["org/api"].TotalCost, wantAPI) {
 		t.Errorf("org/api total_cost = %f, want %f", byName["org/api"].TotalCost, wantAPI)
 	}
@@ -903,8 +905,8 @@ func TestCostHandler_ByRepository(t *testing.T) {
 	}
 	// Jobs with no recorded repo are grouped under the "unknown" pseudo-repo
 	// rather than dropped, so the rows still sum to the summary's TotalCost.
-	if !approx(byName["unknown"].TotalCost, 0.0336) {
-		t.Errorf("unknown total_cost = %f, want 0.0336", byName["unknown"].TotalCost)
+	if !approx(byName["unknown"].TotalCost, t4gMediumHourly) {
+		t.Errorf("unknown total_cost = %f, want %f", byName["unknown"].TotalCost, t4gMediumHourly)
 	}
 }
 

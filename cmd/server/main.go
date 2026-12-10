@@ -211,6 +211,9 @@ func main() {
 		IdleTimeout:  60 * time.Second,
 	}
 
+	catalogRefresh := liveCatalogRefresher{ec2: ec2Client, prices: cost.NewPriceFetcher(awsCfg, awsCfg.Region)}
+	catalogOK := refreshCatalogAtStartup(ctx, catalogRefresh)
+
 	var workers sync.WaitGroup
 	runWorker := func(fn func(context.Context)) {
 		workers.Go(func() {
@@ -231,6 +234,7 @@ func main() {
 			LabelAliases: labelAliasResolver,
 		})
 	})
+	runWorker(func(c context.Context) { runCatalogRefreshLoop(c, catalogRefresh, catalogOK) })
 	runWorker(poolManager.ReconcileLoop)
 	runWorker(eventHandler.Run)
 

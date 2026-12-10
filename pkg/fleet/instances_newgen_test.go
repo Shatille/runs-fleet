@@ -75,7 +75,7 @@ func TestNewGenFamilies_HighMemoryX86StaysOptIn(t *testing.T) {
 func TestCatalog_NoMetalSizes(t *testing.T) {
 	t.Parallel()
 
-	for _, inst := range InstanceCatalog {
+	for _, inst := range Catalog() {
 		if strings.Contains(inst.Type, "metal") {
 			t.Errorf("catalog contains bare-metal type %q", inst.Type)
 		}

@@ -77,14 +77,20 @@ When `arch` is omitted, runs-fleet does **not** submit both architectures to EC2
 
 If you want hard control over architecture, set `arch=arm64` or `arch=amd64` explicitly.
 
-**Default families per arch:**
-- ARM64: `c8g, m8g, r8g, c7g, m7g, c9g, m9g`
-- AMD64: `c6i, c7i, m6i, m7i, c8i, m8i, c8a, m8a`
-- No arch: all of the above
+**Default families per arch:** the instance catalog is discovered from EC2 (`DescribeInstanceTypes`) at startup and every 24 hours, and the defaults are derived from it rather than listed by hand:
+- the compute (`c`) and general-purpose (`m`) families of each vendor (Intel, AMD, Graviton), each within two generations of the newest family of the same class and vendor, e.g. `c6i`–`c8i`, `c6a`–`c8a`, `c7g`–`c9g`; a new `c` generation does not retire any `m` or `r` family;
+- on arm64 only, the newest Graviton memory-optimized (`r`) family, e.g. `r8g`;
+- with no arch, both architectures' defaults.
 
-The x86 high-memory families (`r6i`, `r7i`, `r8i`, `r8a`) are in the catalog but not in the defaults; request them with `family=`. `gen=8` with `arch=amd64` selects the Intel (`c8i`, `m8i`) and AMD (`c8a`, `m8a`) 8th-generation defaults, and `gen=9` with `arch=arm64` selects Graviton5 (`c9g`, `m9g`).
+A newly launched generation joins the defaults on the next refresh, and the oldest generation of that class and vendor drops out (it stays selectable with `family=`). Until the first discovery succeeds, the orchestrator serves a compiled-in seed catalog and retries discovery every 5 minutes.
 
-Burstable families (`t3`, `t4g`, `t8i`) are excluded from these defaults — their price-weighted selection made t3.medium dominate warm pools. To use them, request them explicitly with `family=t3`, `family=t4g`, or `family=t8i`. Note that `t8i` only offers `t8i.medium` (2 vCPU, 4 GiB); its smaller sizes fall under the 4 GiB RAM floor.
+Discovered sizes under 4 GiB RAM are never selectable, in any family: `c7a.medium` and `c8a.medium` (1 vCPU, 2 GiB) are skipped, while `m8a.medium` (1 vCPU, 4 GiB) is admitted, so `cpu=1/arch=amd64` lands on `m8a.medium`. The seed's Graviton `.medium` compute sizes (2 GiB) stay in the catalog.
+
+The x86 high-memory families (`r6i`, `r7i`, `r8i`, `r8a`, and AMD `r6a`/`r7a`) are in the catalog but not in the defaults; request them with `family=`. `gen=8` with `arch=amd64` selects the Intel (`c8i`, `m8i`) and AMD (`c8a`, `m8a`) 8th-generation defaults, and `gen=9` with `arch=arm64` selects Graviton5 (`c9g`, `m9g`).
+
+Two kinds of family are opt-in only, via `family=`:
+- Burstable families (`t3`, `t4g`, `t8i`, `t9g`): their price-weighted selection made t3.medium dominate warm pools. Because of the 4 GiB floor, `t8i` and `t9g` start at `.medium` (2 vCPU, 4 GiB).
+- Local-NVMe `d` variants (e.g. `c8gd`, `m7ad`): the agent does not mount their instance-store disks yet, so they run on EBS only.
 
 ## Custom Disk Size
 

@@ -154,6 +154,13 @@ func (p *PriceFetcher) GetPricing(ctx context.Context, instanceTypes []string) m
 	return prices
 }
 
+// FetchOnDemand queries the Pricing API for one instance type's on-demand
+// hourly price. Unlike GetPrice it neither reads nor fills the cache and never
+// trips the fallback latch, so a failed batch refresh cannot degrade live lookups.
+func (p *PriceFetcher) FetchOnDemand(ctx context.Context, instanceType string) (float64, error) {
+	return p.fetchPriceFromAPI(ctx, instanceType)
+}
+
 // fetchPriceFromAPI queries the AWS Pricing API for EC2 instance pricing.
 func (p *PriceFetcher) fetchPriceFromAPI(ctx context.Context, instanceType string) (float64, error) {
 	input := &pricing.GetProductsInput{

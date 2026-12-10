@@ -164,9 +164,8 @@ type Tasks struct {
 }
 
 // SetFleetPricers wires live price sources into the fleet-cost sampler. Without
-// them the sampler prices every instance off the hard-coded table, which covers
-// only t4g/c7g/m7g — so the families the fleet actually runs all collapse to the
-// t4g.medium default and the fleet total lands an order of magnitude low.
+// them the sampler prices every instance off the daily-refreshed fallback rate
+// table (cost.GetInstancePrice), with spot taken as a fixed discount.
 //
 // Either may be nil; each independently degrades to the fallback ladder.
 func (t *Tasks) SetFleetPricers(onDemand cost.PriceFetcherAPI, spot cost.SpotPricer) {

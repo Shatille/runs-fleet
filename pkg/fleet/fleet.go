@@ -37,6 +37,7 @@ type EC2API interface {
 	DescribeFleetInstances(ctx context.Context, params *ec2.DescribeFleetInstancesInput, optFns ...func(*ec2.Options)) (*ec2.DescribeFleetInstancesOutput, error)
 	DescribeSpotPriceHistory(ctx context.Context, params *ec2.DescribeSpotPriceHistoryInput, optFns ...func(*ec2.Options)) (*ec2.DescribeSpotPriceHistoryOutput, error)
 	DescribeInstanceTypeOfferings(ctx context.Context, params *ec2.DescribeInstanceTypeOfferingsInput, optFns ...func(*ec2.Options)) (*ec2.DescribeInstanceTypeOfferingsOutput, error)
+	DescribeInstanceTypes(ctx context.Context, params *ec2.DescribeInstanceTypesInput, optFns ...func(*ec2.Options)) (*ec2.DescribeInstanceTypesOutput, error)
 	DescribeInstances(ctx context.Context, params *ec2.DescribeInstancesInput, optFns ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error)
 	DescribeSubnets(ctx context.Context, params *ec2.DescribeSubnetsInput, optFns ...func(*ec2.Options)) (*ec2.DescribeSubnetsOutput, error)
 	RunInstances(ctx context.Context, params *ec2.RunInstancesInput, optFns ...func(*ec2.Options)) (*ec2.RunInstancesOutput, error)
@@ -303,6 +304,14 @@ func (m *Manager) buildFleetRequest(ctx context.Context, spec *LaunchSpec, useSp
 	return m.configureSpotRequest(ctx, req, spec, launchTemplateConfigs)
 }
 
+// ensureCatalogKnows merges instance types another replica admitted into this
+// replica's catalog before a launch looks them up.
+func (m *Manager) ensureCatalogKnows(ctx context.Context, instanceTypes ...string) {
+	if err := EnsureInstanceTypes(ctx, m.ec2Client, instanceTypes); err != nil {
+		fleetLog.Warn(ctx, "instance type lookup failed", slog.String("error", err.Error()))
+	}
+}
+
 // configureOnDemandRequest configures the fleet request for on-demand instances.
 func (m *Manager) configureOnDemandRequest(ctx context.Context, req *ec2.CreateFleetInput, spec *LaunchSpec) (*ec2.CreateFleetInput, error) {
 	req.TargetCapacitySpecification.DefaultTargetCapacityType = types.DefaultTargetCapacityTypeOnDemand
@@ -315,6 +324,7 @@ func (m *Manager) configureOnDemandRequest(ctx context.Context, req *ec2.CreateF
 	primaryType := m.getPrimaryInstanceType(spec)
 	arch := spec.Arch
 	if arch == "" {
+		m.ensureCatalogKnows(ctx, primaryType)
 		arch = GetInstanceArch(primaryType)
 		if arch == "" {
 			return nil, fmt.Errorf("cannot determine architecture for instance type %q: not in catalog", primaryType)
@@ -396,6 +406,7 @@ func (m *Manager) buildLaunchTemplateConfigs(ctx context.Context, spec *LaunchSp
 		return nil, fmt.Errorf("no instance types available in region after filtering")
 	}
 
+	m.ensureCatalogKnows(ctx, instanceTypes...)
 	subnets := m.resolveSubnets(ctx, spec)
 
 	// If arch is specified, validate instance types match and create a single config
@@ -1224,6 +1235,7 @@ func (m *Manager) CreateOnDemandInstance(ctx context.Context, spec *LaunchSpec) 
 
 	arch := spec.Arch
 	if arch == "" {
+		m.ensureCatalogKnows(ctx, spec.InstanceType)
 		arch = GetInstanceArch(spec.InstanceType)
 		if arch == "" {
 			return "", fmt.Errorf("cannot determine architecture for instance type %q", spec.InstanceType)

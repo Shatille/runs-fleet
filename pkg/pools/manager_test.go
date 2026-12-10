@@ -297,11 +297,12 @@ func TestNewManager(t *testing.T) {
 //
 //nolint:dupl // Mock struct mirrors EC2API interface - intentional pattern
 type MockEC2API struct {
-	DescribeInstancesFunc  func(ctx context.Context, params *ec2.DescribeInstancesInput, optFns ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error)
-	StartInstancesFunc     func(ctx context.Context, params *ec2.StartInstancesInput, optFns ...func(*ec2.Options)) (*ec2.StartInstancesOutput, error)
-	StopInstancesFunc      func(ctx context.Context, params *ec2.StopInstancesInput, optFns ...func(*ec2.Options)) (*ec2.StopInstancesOutput, error)
-	TerminateInstancesFunc func(ctx context.Context, params *ec2.TerminateInstancesInput, optFns ...func(*ec2.Options)) (*ec2.TerminateInstancesOutput, error)
-	CreateTagsFunc         func(ctx context.Context, params *ec2.CreateTagsInput, optFns ...func(*ec2.Options)) (*ec2.CreateTagsOutput, error)
+	DescribeInstancesFunc     func(ctx context.Context, params *ec2.DescribeInstancesInput, optFns ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error)
+	StartInstancesFunc        func(ctx context.Context, params *ec2.StartInstancesInput, optFns ...func(*ec2.Options)) (*ec2.StartInstancesOutput, error)
+	StopInstancesFunc         func(ctx context.Context, params *ec2.StopInstancesInput, optFns ...func(*ec2.Options)) (*ec2.StopInstancesOutput, error)
+	TerminateInstancesFunc    func(ctx context.Context, params *ec2.TerminateInstancesInput, optFns ...func(*ec2.Options)) (*ec2.TerminateInstancesOutput, error)
+	CreateTagsFunc            func(ctx context.Context, params *ec2.CreateTagsInput, optFns ...func(*ec2.Options)) (*ec2.CreateTagsOutput, error)
+	DescribeInstanceTypesFunc func(ctx context.Context, params *ec2.DescribeInstanceTypesInput, optFns ...func(*ec2.Options)) (*ec2.DescribeInstanceTypesOutput, error)
 }
 
 func (m *MockEC2API) DescribeInstances(ctx context.Context, params *ec2.DescribeInstancesInput, optFns ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error) {
@@ -337,6 +338,13 @@ func (m *MockEC2API) CreateTags(ctx context.Context, params *ec2.CreateTagsInput
 		return m.CreateTagsFunc(ctx, params, optFns...)
 	}
 	return &ec2.CreateTagsOutput{}, nil
+}
+
+func (m *MockEC2API) DescribeInstanceTypes(ctx context.Context, params *ec2.DescribeInstanceTypesInput, optFns ...func(*ec2.Options)) (*ec2.DescribeInstanceTypesOutput, error) {
+	if m.DescribeInstanceTypesFunc != nil {
+		return m.DescribeInstanceTypesFunc(ctx, params, optFns...)
+	}
+	return &ec2.DescribeInstanceTypesOutput{}, nil
 }
 
 func TestSetEC2Client(t *testing.T) {
@@ -827,6 +835,54 @@ func TestGetPoolInstances(t *testing.T) {
 	if stopped.State != testStateStopped {
 		t.Errorf("expected stopped state, got %s", stopped.State)
 	}
+}
+
+func TestGetPoolInstancesLooksUpTypesMissingFromCatalog(t *testing.T) {
+	fleet.IsolateCatalogForTest(t)
+
+	const unknownType = "c8gd.2xlarge"
+	if _, ok := fleet.GetInstanceSpec(unknownType); ok {
+		t.Fatalf("%s already in the catalog; pick a type the seed lacks", unknownType)
+	}
+	var described []ec2types.InstanceType
+	manager := NewManager(&MockDBClient{}, &MockFleetAPI{}, &config.Config{})
+	manager.SetEC2Client(&MockEC2API{
+		DescribeInstancesFunc: func(context.Context, *ec2.DescribeInstancesInput, ...func(*ec2.Options)) (*ec2.DescribeInstancesOutput, error) {
+			return &ec2.DescribeInstancesOutput{Reservations: []ec2types.Reservation{{Instances: []ec2types.Instance{
+				{InstanceId: aws.String("i-other-replica"), InstanceType: unknownType, State: &ec2types.InstanceState{Name: ec2types.InstanceStateNameStopped}},
+				{InstanceId: aws.String("i-known"), InstanceType: "c7g.xlarge", State: &ec2types.InstanceState{Name: ec2types.InstanceStateNameStopped}},
+			}}}}, nil
+		},
+		DescribeInstanceTypesFunc: func(_ context.Context, params *ec2.DescribeInstanceTypesInput, _ ...func(*ec2.Options)) (*ec2.DescribeInstanceTypesOutput, error) {
+			described = append(described, params.InstanceTypes...)
+			return &ec2.DescribeInstanceTypesOutput{InstanceTypes: []ec2types.InstanceTypeInfo{{
+				InstanceType:      unknownType,
+				CurrentGeneration: aws.Bool(true),
+				BareMetal:         aws.Bool(false),
+				ProcessorInfo:     &ec2types.ProcessorInfo{SupportedArchitectures: []ec2types.ArchitectureType{ec2types.ArchitectureTypeArm64}},
+				VCpuInfo:          &ec2types.VCpuInfo{DefaultVCpus: aws.Int32(8)},
+				MemoryInfo:        &ec2types.MemoryInfo{SizeInMiB: aws.Int64(16 * 1024)},
+			}}}, nil
+		},
+	})
+
+	instances, err := manager.getPoolInstances(context.Background(), "test-pool")
+	if err != nil {
+		t.Fatalf("getPoolInstances() error = %v", err)
+	}
+	if len(described) != 1 || described[0] != unknownType {
+		t.Errorf("described %v, want only %s", described, unknownType)
+	}
+	for _, inst := range instances {
+		if inst.InstanceID != "i-other-replica" {
+			continue
+		}
+		if inst.CPU != 8 || inst.RAM != 16 || inst.Arch != "arm64" {
+			t.Errorf("spec = cpu %d ram %v arch %q, want 8 / 16 / arm64", inst.CPU, inst.RAM, inst.Arch)
+		}
+		return
+	}
+	t.Fatal("instance i-other-replica not returned")
 }
 
 func TestGetPoolInstancesError(t *testing.T) {
@@ -4153,7 +4209,7 @@ func TestClaimAndStartPoolInstance_WithSpec_ClaimConflict(t *testing.T) {
 }
 
 // TestClaimAndStartPoolInstance_UnknownInstanceType tests that instances with types
-// not in InstanceCatalog are excluded from spec matching.
+// not in the instance catalog are excluded from spec matching.
 func TestClaimAndStartPoolInstance_UnknownInstanceType(t *testing.T) {
 	t.Parallel()
 
@@ -4171,7 +4227,7 @@ func TestClaimAndStartPoolInstance_UnknownInstanceType(t *testing.T) {
 						Instances: []ec2types.Instance{
 							{
 								InstanceId:   aws.String("i-unknown"),
-								InstanceType: "unknown.type", // Not in InstanceCatalog
+								InstanceType: "unknown.type", // Not in the instance catalog
 								State:        &ec2types.InstanceState{Name: ec2types.InstanceStateNameStopped},
 							},
 							{
