@@ -45,12 +45,12 @@ func TestReapOnlyPastHardDeadline(t *testing.T) {
 			t.Error(err)
 		}
 		switch r.Form.Get("Action") {
-		case "DescribeInstances":
+		case describeInstances:
 			if !strings.Contains(r.Form.Encode(), "testbox-table") || !strings.Contains(r.Form.Encode(), "only-this-fleet") {
 				t.Error("missing deployment filter")
 			}
 			_, _ = fmt.Fprintf(w, "<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>i-old</instanceId><launchTime>%s</launchTime></item><item><instanceId>i-new</instanceId><launchTime>%s</launchTime></item></instancesSet></item></reservationSet></DescribeInstancesResponse>", now.Add(-2*Lifetime).UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339))
-		case "TerminateInstances":
+		case terminateInstances:
 			if r.Form.Get("InstanceId.1") != "i-old" || r.Form.Get("InstanceId.2") != "" {
 				t.Error(r.Form)
 			}
@@ -74,30 +74,50 @@ func (j *jobLookup) GetJobByJobID(context.Context, int64) (*events.JobInfo, erro
 	return j.record, nil
 }
 
+const (
+	describeInstances  = "DescribeInstances"
+	terminateInstances = "TerminateInstances"
+)
+
+type workflowFixture struct {
+	running, cancelled, duplicateCancelled, setupFailed  bool
+	terminated, failTerminate, notFound, jobsUnavailable bool
+}
+
 func TestWorkflowFleetWithProviderAPIs(t *testing.T) {
 	ctx := t.Context()
 	id := strings.Repeat("f", 64)
 	b := Box{ID: id, Repo: "org/repo", Created: time.Now().Unix()}
 	label := fleet.TestboxLabel(41, id)
-	var pending, running, cancelled, terminated, duplicateCancelled bool
-	pending = true
-	client := mockWorkflowAPI(t, id, label, &running, &cancelled, &duplicateCancelled)
+	state := &workflowFixture{}
+	pending := true
+	client := mockWorkflowAPI(t, id, label, state)
 	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if e := r.ParseForm(); e != nil {
 			t.Error(e)
 		}
 		switch r.Form.Get("Action") {
-		case "DescribeInstances":
-			state := "running"
-			if terminated {
-				state = "terminated"
+		case describeInstances:
+			if state.notFound {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprint(w, `<Response><Errors><Error><Code>InvalidInstanceID.NotFound</Code></Error></Errors></Response>`)
+				return
 			}
-			_, _ = fmt.Fprintf(w, `<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>i-12345</instanceId><instanceState><name>%s</name></instanceState></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`, state)
-		case "TerminateInstances":
+			instanceState := "running"
+			if state.terminated {
+				instanceState = "terminated"
+			}
+			_, _ = fmt.Fprintf(w, `<DescribeInstancesResponse><reservationSet><item><instancesSet><item><instanceId>i-12345</instanceId><instanceState><name>%s</name></instanceState></item></instancesSet></item></reservationSet></DescribeInstancesResponse>`, instanceState)
+		case terminateInstances:
+			if state.failTerminate {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = fmt.Fprint(w, `<Response><Errors><Error><Code>UnauthorizedOperation</Code></Error></Errors></Response>`)
+				return
+			}
 			if r.Form.Get("InstanceId.1") != "i-12345" {
 				t.Error("wrong target")
 			}
-			terminated = true
+			state.terminated = true
 			_, _ = fmt.Fprint(w, "<TerminateInstancesResponse/>")
 		default:
 			t.Error(r.Form)
@@ -122,33 +142,153 @@ func TestWorkflowFleetWithProviderAPIs(t *testing.T) {
 	b.RunID = view.RunID
 	b.DispatchRetried = true
 	view, e = f.Observe(ctx, b)
-	if e != nil || view.Ready || pending || !duplicateCancelled {
+	if e != nil || view.Ready || pending || !state.duplicateCancelled {
 		t.Fatal(view, e)
 	}
-	running = true
+	state.running = true
 	job.record = &events.JobInfo{JobID: 42, Repo: b.Repo, RunID: 41, OriginalLabel: label, InstanceID: "i-12345"}
 	view, e = f.Observe(ctx, b)
 	if e != nil || !view.Ready || view.Instance != job.record.InstanceID {
 		t.Fatal(view, e)
 	}
 	b.Instance = view.Instance
+	state.notFound = true
+	view, e = f.Observe(ctx, b)
+	if e != nil || view.Done || !view.InstanceChecked || !view.InstanceMissing {
+		t.Fatal("transient EC2 lookup", view, e)
+	}
+	state.notFound = false
+	verifyPresenceDuringJobOutage(t, f, b, state)
+	verifyStopRecovery(t, f, b, state)
+}
+
+func verifyPresenceDuringJobOutage(t *testing.T, f WorkflowFleet, b Box, state *workflowFixture) {
+	t.Helper()
+	b.State = Starting
+	now := time.Now()
+	b.MissingSince = now.Add(-2 * time.Minute).Unix()
+	state.jobsUnavailable = true
+	store := &memoryStore{boxes: map[string]Box{b.ID: b}}
+	s := Service{Store: store, Fleet: f, Now: func() time.Time { return now }}
+	if _, err := s.Refresh(t.Context(), b); err == nil {
+		t.Fatal("expected the GitHub jobs error")
+	}
+	current, err := store.Get(t.Context(), b.ID)
+	if err != nil || current.MissingSince != 0 {
+		t.Fatalf("EC2 sighting lost during GitHub outage: %+v, %v", current, err)
+	}
+	state.jobsUnavailable = false
+}
+
+func verifyStopRecovery(t *testing.T, f WorkflowFleet, b Box, state *workflowFixture) {
+	t.Helper()
+	ctx := t.Context()
+	b.State = Starting
+	state.terminated = true
+	view, e := f.Observe(ctx, b)
+	if e != nil || !view.Done || !strings.Contains(view.Reason, "terminated") {
+		t.Fatalf("interrupted instance: %+v, %v", view, e)
+	}
+	state.setupFailed = true
+	view, e = f.Observe(ctx, b)
+	if e != nil || !view.Done || !strings.Contains(view.Reason, "Build UI") || !strings.Contains(view.Reason, "failure") {
+		t.Fatalf("failed setup: %+v, %v", view, e)
+	}
+	store := &memoryStore{boxes: map[string]Box{b.ID: b}}
+	service := Service{Store: store, Fleet: f, Now: time.Now}
+	stopped, e := service.Refresh(ctx, b)
+	if e != nil || stopped.State != Stopping || stopped.Reason != view.Reason {
+		t.Fatal(stopped, e)
+	}
+	state.setupFailed = false
+	state.terminated = false
 	unavailable := b
 	unavailable.RunID = 43
-	if _, err := f.Close(ctx, unavailable); err == nil || !terminated {
-		t.Fatal("GitHub outage blocked instance termination", err, terminated)
+	if _, err := f.Close(ctx, unavailable); err == nil || !state.terminated {
+		t.Fatal("GitHub outage blocked instance termination", err, state.terminated)
 	}
-	terminated = false
-	done, e := f.Close(ctx, b)
-	if e != nil || done || !cancelled || !terminated {
-		t.Fatal(done, e)
+	state.terminated = false
+	state.failTerminate = true
+	stopped, e = service.Refresh(ctx, stopped)
+	if e == nil || stopped.State != Stopping || !state.cancelled || state.terminated {
+		t.Fatal("workflow cancellation must survive EC2 failure", stopped, e)
 	}
-	done, e = f.Close(ctx, b)
-	if e != nil || !done {
-		t.Fatal(done, e)
+	state.failTerminate = false
+	replica := Service{Store: store, Fleet: f, Now: time.Now}
+	if e = replica.Sweep(ctx, &fakeOps{}); e != nil {
+		t.Fatal(e)
+	}
+	stopping, e := store.Get(ctx, b.ID)
+	if e != nil || stopping.State != Stopping || !state.terminated {
+		t.Fatal("closed before EC2 confirmation", stopping, e)
+	}
+	replica.Now = func() time.Time { return time.Now().Add(time.Minute) }
+	if e = replica.Sweep(ctx, &fakeOps{}); e != nil {
+		t.Fatal(e)
+	}
+	closed, e := store.Get(ctx, b.ID)
+	if e != nil || closed.State != Closed || closed.Reason != view.Reason {
+		t.Fatal(closed, e)
 	}
 }
 
-func mockWorkflowAPI(t *testing.T, id, label string, running, cancelled, duplicateCancelled *bool) *gh.Client {
+func mockWorkflowAPI(t *testing.T, id, label string, state *workflowFixture) *gh.Client {
+	t.Helper()
+	return mockGitHub(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/org/repo/actions/workflows/testbox.yml/dispatches":
+			_, _ = fmt.Fprint(w, `{"workflow_run_id":41}`)
+		case "/repos/org/repo/actions/workflows/testbox.yml/runs":
+			if r.URL.Query().Get("actor") != "app[bot]" {
+				t.Error("recovery not scoped to actor")
+			}
+			status := workflowQueued
+			if state.duplicateCancelled {
+				status = workflowCompleted
+			}
+			_, _ = fmt.Fprintf(w, `{"workflow_runs":[{"id":41,"display_title":"TestBox %s","run_attempt":1},{"id":51,"display_title":"TestBox %s","run_attempt":1,"status":%q}]}`, id, id, status)
+		case "/repos/org/repo/actions/runs/51/cancel":
+			state.duplicateCancelled = true
+			w.WriteHeader(http.StatusAccepted)
+		case "/repos/org/repo/actions/runs/43":
+			http.Error(w, "GitHub unavailable", http.StatusServiceUnavailable)
+		case "/repos/org/repo/actions/runs/41":
+			status := workflowInProgress
+			if state.cancelled {
+				status = workflowCompleted
+			}
+			_, _ = fmt.Fprintf(w, `{"id":41,"display_title":"TestBox %s","run_attempt":1,"status":%q}`, id, status)
+		case "/repos/org/repo/actions/runs/41/attempts/1/jobs":
+			if state.jobsUnavailable {
+				http.Error(w, "GitHub jobs unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			if r.URL.Query().Get("page") != "2" {
+				_, _ = fmt.Fprint(w, `{"jobs":[`+strings.Repeat(`{},`, 99)+`{}]}`)
+				return
+			}
+			if state.setupFailed {
+				_, _ = fmt.Fprint(w, `{"jobs":[{"id":42,"name":"TestBox","status":"completed","conclusion":"failure","steps":[{"name":"Build UI","status":"completed","conclusion":"failure"}]}]}`)
+				return
+			}
+			name := ""
+			status := workflowQueued
+			if state.running {
+				status = workflowInProgress
+				name = "runner" + runner.NameSuffix("42", "i-12345")
+			}
+			_, _ = fmt.Fprintf(w, `{"jobs":[{"id":42,"name":"TestBox","status":%q,"runner_name":%q,"labels":[%q],"steps":[{"name":"Serve TestBox","status":"in_progress"}]}]}`, status, name, label)
+		case "/repos/org/repo/actions/runs/41/cancel":
+			state.cancelled = true
+			w.WriteHeader(http.StatusAccepted)
+		default:
+			t.Error(r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+}
+
+func mockGitHub(t *testing.T, actions http.Handler) *gh.Client {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -161,46 +301,8 @@ func mockWorkflowAPI(t *testing.T, id, label string, running, cancelled, duplica
 		case "/app/installations/7/access_tokens":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = fmt.Fprint(w, `{"token":"mock"}`)
-		case "/repos/org/repo/actions/workflows/testbox.yml/dispatches":
-			_, _ = fmt.Fprint(w, `{"workflow_run_id":41}`)
-		case "/repos/org/repo/actions/workflows/testbox.yml/runs":
-			if r.URL.Query().Get("actor") != "app[bot]" {
-				t.Error("recovery not scoped to actor")
-			}
-			status := workflowQueued
-			if *duplicateCancelled {
-				status = workflowCompleted
-			}
-			_, _ = fmt.Fprintf(w, `{"workflow_runs":[{"id":41,"display_title":"TestBox %s","run_attempt":1},{"id":51,"display_title":"TestBox %s","run_attempt":1,"status":%q}]}`, id, id, status)
-		case "/repos/org/repo/actions/runs/51/cancel":
-			*duplicateCancelled = true
-			w.WriteHeader(http.StatusAccepted)
-		case "/repos/org/repo/actions/runs/43":
-			http.Error(w, "GitHub unavailable", http.StatusServiceUnavailable)
-		case "/repos/org/repo/actions/runs/41":
-			status := workflowInProgress
-			if *cancelled {
-				status = workflowCompleted
-			}
-			_, _ = fmt.Fprintf(w, `{"id":41,"display_title":"TestBox %s","run_attempt":1,"status":%q}`, id, status)
-		case "/repos/org/repo/actions/runs/41/attempts/1/jobs":
-			if r.URL.Query().Get("page") != "2" {
-				_, _ = fmt.Fprint(w, `{"jobs":[`+strings.Repeat(`{},`, 99)+`{}]}`)
-				return
-			}
-			name := ""
-			status := workflowQueued
-			if *running {
-				status = workflowInProgress
-				name = "runner" + runner.NameSuffix("42", "i-12345")
-			}
-			_, _ = fmt.Fprintf(w, `{"jobs":[{"id":42,"name":"TestBox","status":%q,"runner_name":%q,"labels":[%q],"steps":[{"name":"Serve TestBox","status":"in_progress"}]}]}`, status, name, label)
-		case "/repos/org/repo/actions/runs/41/cancel":
-			*cancelled = true
-			w.WriteHeader(http.StatusAccepted)
 		default:
-			t.Error(r.URL.Path)
-			http.NotFound(w, r)
+			actions.ServeHTTP(w, r)
 		}
 	}))
 	t.Cleanup(api.Close)

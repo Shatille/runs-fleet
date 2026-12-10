@@ -44,9 +44,10 @@ type Request struct {
 
 // Result carries the exit status and bounded combined output.
 type Result struct {
-	Code      int    `json:"exit_code"`
-	Output    string `json:"output"`
-	Truncated bool   `json:"truncated,omitempty"`
+	Code      int        `json:"exit_code"`
+	Output    string     `json:"output"`
+	Truncated bool       `json:"truncated,omitempty"`
+	HostStats *HostStats `json:"host_stats,omitempty"`
 }
 
 type execution struct {
@@ -132,7 +133,7 @@ func (g *Guest) execute(ctx context.Context, req Request) Result {
 		}
 		return g.syncPatch(ctx, req.Base, patch)
 	case "host_stats":
-		return g.command(ctx, "", "/bin/sh", "-ec", "uptime; df -Pk .; if test -r /proc/meminfo; then head -n 5 /proc/meminfo; fi; ps -A -o pid,pcpu,rss,comm | sort -k2nr | head -n 16")
+		return g.hostStats(ctx)
 	case "cancel":
 		g.mu.Lock()
 		defer g.mu.Unlock()

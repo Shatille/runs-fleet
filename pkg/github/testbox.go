@@ -14,20 +14,24 @@ import (
 
 // TestboxRun contains the dispatch identity and workflow lifecycle reported by GitHub.
 type TestboxRun struct {
-	ID      int64  `json:"id"`
-	Title   string `json:"display_title"`
-	Status  string `json:"status"`
-	Attempt int    `json:"run_attempt"`
+	ID         int64  `json:"id"`
+	Title      string `json:"display_title"`
+	Status     string `json:"status"`
+	Attempt    int    `json:"run_attempt"`
+	Conclusion string `json:"conclusion"`
 }
 
 // TestboxJob carries the actual runner and setup-step status for the selected job.
 type TestboxJob struct {
-	ID           int64
-	Name, Status string
-	Labels       []string
-	Runner       string `json:"runner_name"`
-	Steps        []struct{ Name, Status string }
+	ID                       int64
+	Name, Status, Conclusion string
+	Labels                   []string
+	Runner                   string `json:"runner_name"`
+	Steps                    []TestboxStep
 }
+
+// TestboxStep describes a workflow step as reported by the Actions jobs API.
+type TestboxStep struct{ Name, Status, Conclusion string }
 
 func (c *Client) testboxRequest(ctx context.Context, method, repo, path string, payload, out any) (int, error) {
 	owner, _, err := splitRepo(repo)

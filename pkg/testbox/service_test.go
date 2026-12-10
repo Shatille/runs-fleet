@@ -239,3 +239,40 @@ func TestReplicasSharePollAndMetricClaims(t *testing.T) {
 		t.Fatal(err, f.observations.Load())
 	}
 }
+
+func TestHardExpiryWithActiveOperation(t *testing.T) {
+	now := time.Now()
+	b := Box{ID: "box", Version: 1, State: Ready, Instance: "i-first", Created: now.Add(-Lifetime).Unix(), Activity: now.Unix(), ActiveOp: "running"}
+	store := &memoryStore{boxes: map[string]Box{b.ID: b}}
+	f := &fakeFleet{ended: true}
+	s := Service{Store: store, Fleet: f, Now: func() time.Time { return now }}
+	for _, state := range []string{Stopping, Closed} {
+		if err := s.Sweep(t.Context(), &fakeOps{}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.Get(t.Context(), b.ID)
+		if err != nil || got.State != state || got.Reason != "expired" || got.Instance != b.Instance {
+			t.Fatal(got, err)
+		}
+	}
+}
+
+func TestTransientlyMissingInstance(t *testing.T) {
+	now := time.Now()
+	for _, state := range []string{Starting, Ready} {
+		b := Box{State: state, Instance: "i-1"}
+		missing := Observation{Instance: "i-1", InstanceMissing: true, InstanceChecked: true}
+		present := Observation{Instance: "i-1", InstanceChecked: true}
+		for _, sample := range []struct {
+			after time.Duration
+			view  Observation
+			want  string
+		}{
+			{0, missing, state}, {30 * time.Second, present, state}, {3 * time.Minute, missing, state}, {4 * time.Minute, missing, state}, {6 * time.Minute, missing, Stopping},
+		} {
+			if err := b.observe(sample.view, now.Add(sample.after)); err != nil || b.State != sample.want {
+				t.Fatalf("after %v: %+v, %v", sample.after, b, err)
+			}
+		}
+	}
+}

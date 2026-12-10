@@ -97,12 +97,41 @@ func (f WorkflowFleet) Observe(ctx context.Context, b Box) (Observation, error) 
 			return view, err
 		}
 	}
-	if view.Done || b.RunID == 0 {
+	if run.Conclusion != "" {
+		view.Reason = "workflow " + run.Conclusion
+	}
+	if (b.RunID == 0 && !view.Done) || run.Attempt != 1 || (view.Done && (b.State != Starting || run.Conclusion == "success")) {
 		return view, nil
 	}
-	job, err := f.GitHub.TestboxJob(ctx, b.Repo, run.ID)
+	return f.observeJob(ctx, b, view)
+}
+
+func (f WorkflowFleet) observeJob(ctx context.Context, b Box, view Observation) (Observation, error) {
+	if !view.Done && b.Instance != "" {
+		err := f.observeInstance(ctx, b.Instance, &view)
+		if err != nil || (view.Done && b.State != Starting) {
+			return view, err
+		}
+	}
+	job, err := f.GitHub.TestboxJob(ctx, b.Repo, view.RunID)
+	if view.Done && err != nil {
+		return view, nil
+	}
 	if err != nil || job.ID == 0 {
 		return view, err
+	}
+	if job.Status == workflowCompleted || view.Done {
+		view.Done = true
+		if job.Conclusion != "" {
+			view.Reason = "TestBox job " + job.Conclusion
+		}
+		for _, step := range job.Steps {
+			if step.Conclusion == "failure" || step.Conclusion == "timed_out" {
+				view.Reason = fmt.Sprintf("TestBox step %q: %s", step.Name, step.Conclusion)
+				break
+			}
+		}
+		return view, nil
 	}
 	row, err := f.Jobs.GetJobByJobID(ctx, job.ID)
 	if err != nil {
@@ -124,6 +153,33 @@ func (f WorkflowFleet) Observe(ctx context.Context, b Box) (Observation, error) 
 		}
 	}
 	return view, nil
+}
+
+func (f WorkflowFleet) observeInstance(ctx context.Context, id string, view *Observation) error {
+	out, err := f.EC2.DescribeInstances(ctx, &ec2.DescribeInstancesInput{InstanceIds: []string{id}})
+	if awsCode(err, "InvalidInstanceID.NotFound") {
+		view.InstanceChecked = true
+		view.InstanceMissing = true
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, reservation := range out.Reservations {
+		for _, instance := range reservation.Instances {
+			if aws.ToString(instance.InstanceId) != id || instance.State == nil {
+				continue
+			}
+			view.InstanceChecked = true
+			switch instance.State.Name {
+			case types.InstanceStateNameStopping, types.InstanceStateNameStopped, types.InstanceStateNameShuttingDown, types.InstanceStateNameTerminated:
+				view.Done = true
+				view.Reason = "bound instance " + string(instance.State.Name)
+			}
+			return nil
+		}
+	}
+	return nil
 }
 
 // Close confirms both workflow completion and EC2 termination before reporting success.

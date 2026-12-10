@@ -1,7 +1,6 @@
 package testbox
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
@@ -15,9 +14,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -67,76 +66,6 @@ func (i *testIssuer) token(t *testing.T, sub, aud string, exp time.Time) string 
 		t.Fatal(err)
 	}
 	return s
-}
-
-type testInstance struct {
-	dir        string
-	cancel     context.CancelFunc
-	done       chan struct{}
-	terminated bool
-	num        int64
-}
-
-type fixtureFleet struct {
-	mu                sync.Mutex
-	root, bin, source string
-	instances         map[string]*testInstance
-}
-
-func (f *fixtureFleet) Dispatch(_ context.Context, b Box) (int64, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.instances[b.ID] != nil {
-		return 0, errors.New("duplicate launch")
-	}
-	i := &testInstance{dir: filepath.Join(f.root, b.ID[:8]), done: make(chan struct{}), num: int64(len(f.instances) + 1)}
-	if err := os.Mkdir(i.dir, 0700); err != nil {
-		return 0, err
-	}
-	checkout := filepath.Join(i.dir, "repo")
-	if out, err := exec.Command("git", "clone", "-q", f.source, checkout).CombinedOutput(); err != nil {
-		return 0, fmt.Errorf("clone: %s: %w", out, err)
-	}
-	if err := os.WriteFile(filepath.Join(checkout, "setup-complete"), []byte("ok"), 0600); err != nil {
-		return 0, err
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	i.cancel = cancel
-	cmd := exec.CommandContext(ctx, f.bin, "serve", b.ID)
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-	cmd.Dir = checkout
-	cmd.Env = append(os.Environ(), "TMPDIR="+i.dir)
-	if err := cmd.Start(); err != nil {
-		cancel()
-		return 0, err
-	}
-	f.instances[b.ID] = i
-	go func() { _ = cmd.Wait(); close(i.done) }()
-	return i.num, nil
-}
-
-func (f *fixtureFleet) Observe(_ context.Context, b Box) (Observation, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	i := f.instances[b.ID]
-	if i == nil {
-		return Observation{}, nil
-	}
-	_, err := os.Stat(testboxguest.Socket(b.ID))
-	return Observation{RunID: i.num, Instance: fmt.Sprintf("i-%d", i.num), Ready: err == nil}, nil
-}
-
-func (f *fixtureFleet) Close(_ context.Context, b Box) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	i := f.instances[b.ID]
-	if i == nil {
-		return true, nil
-	}
-	i.cancel()
-	<-i.done
-	i.terminated = true
-	return true, nil
 }
 
 type mockSystems struct {
@@ -281,31 +210,9 @@ func until(t *testing.T, fn func() bool) {
 func TestEndToEnd(t *testing.T) {
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
 	ctx := t.Context()
-	root, err := os.MkdirTemp("/tmp", "rf-tbx-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
-	source := filepath.Join(root, "source")
-	gitFixture(t, root, "init", "-q", source)
+	f := newFixtureFleet(t)
+	source := f.source
 	file := filepath.Join(source, "value")
-	if err = os.WriteFile(file, []byte("broken\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	gitFixture(t, source, "add", ".")
-	gitFixture(t, source, "-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-qm", "fixture")
-	bin := filepath.Join(root, "guest")
-	cmd := exec.Command("go", "build", "-o", bin, "../../cmd/testbox")
-	if out, e := cmd.CombinedOutput(); e != nil {
-		t.Fatal(string(out), e)
-	}
-	f := &fixtureFleet{root: root, bin: bin, source: source, instances: map[string]*testInstance{}}
-	t.Cleanup(func() {
-		for _, i := range f.instances {
-			i.cancel()
-			<-i.done
-		}
-	})
 	m := &mockSystems{files: map[string][]byte{}, status: map[string]string{}, fleet: f}
 	objects := httptest.NewServer(http.HandlerFunc(m.objects))
 	defer objects.Close()
@@ -316,7 +223,8 @@ func TestEndToEnd(t *testing.T) {
 	ops := AWSOperations{Objects: s3.NewFromConfig(cfg, func(o *s3.Options) { o.BaseEndpoint = &objects.URL; o.UsePathStyle = true }), SSM: ssm.NewFromConfig(cfg, func(o *ssm.Options) { o.BaseEndpoint = &ssmAPI.URL }), Bucket: "testbox-bucket", Document: "testbox"}
 	now := time.Now()
 	storage := newMockDynamo(t)
-	service := &Service{Store: storage, Fleet: f, Now: func() time.Time { return now }}
+	cloudFleet := f.provider(t, cfg)
+	service := &Service{Store: storage, Fleet: cloudFleet, Now: func() time.Time { return now }}
 	idp := newIssuer(t)
 	verify, err := NewVerifier(ctx, idp.server.URL, testAudience)
 	if err != nil {
@@ -353,14 +261,7 @@ func TestEndToEnd(t *testing.T) {
 		}
 		invoke(t, session, name, args)
 	}
-	result := func(key string) map[string]any {
-		var r map[string]any
-		until(t, func() bool {
-			r = invoke(t, session, "result", map[string]any{"box": id, "id": key})
-			return r["pending"] != true
-		})
-		return r
-	}
+	result := func(key string) map[string]any { return awaitResult(t, session, id, key) }
 	unknown, e := session.CallTool(ctx, &mcp.CallToolParams{Name: "result", Arguments: map[string]any{"box": id, "id": "absent"}})
 	if e != nil || !unknown.IsError {
 		t.Fatal("missing operation returned pending", e)
@@ -383,11 +284,9 @@ func TestEndToEnd(t *testing.T) {
 	}
 	op("run", "passes", map[string]any{"command": "test ! -e executed && touch executed && sleep 1 && " + command})
 	op("host_stats", "stats", nil)
-	if r := result("stats"); r["exit_code"] != float64(0) {
-		t.Fatal(r)
-	}
+	checkHostSnapshot(t, result("stats"))
 	_ = session.Close()
-	replica := httptest.NewServer(Handler(&Service{Store: storage, Fleet: f, Now: service.Now}, ops, verify, testAudience, idp.server.URL))
+	replica := httptest.NewServer(Handler(&Service{Store: storage, Fleet: cloudFleet, Now: service.Now}, ops, verify, testAudience, idp.server.URL))
 	defer replica.Close()
 	session = makeSession(t, replica.URL, token)
 	if r := result("passes"); r["exit_code"] != float64(0) {
@@ -405,6 +304,23 @@ func TestEndToEnd(t *testing.T) {
 	if r := result("long"); r["exit_code"] == float64(0) {
 		t.Fatal("command survived cancellation", r)
 	}
+	launch["key"] = "abandoned"
+	beforeRestart := makeSession(t, endpoint.URL, token)
+	f.mu.Lock()
+	f.loseDispatchReply = true
+	f.mu.Unlock()
+	uncertain, e := beforeRestart.CallTool(ctx, &mcp.CallToolParams{Name: "launch", Arguments: launch})
+	if e != nil || !uncertain.IsError {
+		t.Fatal("expected lost dispatch response", e)
+	}
+	_ = beforeRestart.Close()
+	b = invoke(t, session, "launch", launch)
+	second := b["id"].(string)
+	awaitReady(second)
+	invoke(t, session, "run", map[string]any{"box": second, "id": "passes", "command": "test ! -e executed && grep -qx broken value && echo isolated-checkout"})
+	if r := awaitResult(t, session, second, "passes"); r["exit_code"] != float64(0) || r["output"] != "isolated-checkout\n" {
+		t.Fatal("second box shared the first checkout or result", r)
+	}
 	bob := makeSession(t, endpoint.URL, idp.token(t, "bob", testAudience, now.Add(time.Hour)))
 	denied, e := bob.CallTool(ctx, &mcp.CallToolParams{Name: "stop", Arguments: box})
 	if e != nil || !denied.IsError {
@@ -412,21 +328,63 @@ func TestEndToEnd(t *testing.T) {
 	}
 	invoke(t, session, "stop", box)
 	invoke(t, session, "stop", box)
-	until(t, func() bool { return invoke(t, session, "connect", box)["state"] == Closed })
-	if len(f.instances) != 1 || !f.instances[id].terminated {
-		t.Fatal("termination unconfirmed")
+	until(t, func() bool {
+		now = now.Add(30 * time.Second)
+		return invoke(t, session, "connect", box)["state"] == Closed
+	})
+	f.checkTermination(t, id)
+	if len(f.boxes) != 2 || len(f.instances) != 2 || f.instances[second].terminated {
+		t.Fatal("second instance was not isolated")
 	}
-	launch["key"] = "abandoned"
-	b = invoke(t, session, "launch", launch)
-	second := b["id"].(string)
-	awaitReady(second)
+	again := invoke(t, session, "launch", map[string]any{"repo": "org/repo", "key": "task"})
+	if again["state"] != Closed || again["id"] != id {
+		t.Fatal("closed job replaced", again)
+	}
 	now = now.Add(Idle + time.Second)
-	for range 2 {
+	for range 3 {
+		now = now.Add(30 * time.Second)
 		if err = service.Sweep(ctx, ops); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if !f.instances[second].terminated || f.instances[id].num == f.instances[second].num {
-		t.Fatal("abandoned instance was retained or reused")
+	f.checkTermination(t, second)
+	if f.instances[id].num == f.instances[second].num {
+		t.Fatal("instance was reused")
+	}
+}
+
+func awaitResult(t *testing.T, session *mcp.ClientSession, box, id string) map[string]any {
+	t.Helper()
+	var r map[string]any
+	until(t, func() bool {
+		r = invoke(t, session, "result", map[string]any{"box": box, "id": id})
+		return r["pending"] != true
+	})
+	return r
+}
+
+func checkHostSnapshot(t *testing.T, result map[string]any) {
+	t.Helper()
+	data, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r testboxguest.Result
+	if err = json.Unmarshal(data, &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Code != 0 || r.HostStats == nil || r.HostStats.DiskAvailableBytes == 0 || len(r.HostStats.Processes) == 0 {
+		t.Fatal(r)
+	}
+	if runtime.GOOS == "linux" && (r.HostStats.MemoryAvailableBytes == nil || len(r.HostStats.LoadAverage) != 3) {
+		t.Fatal(r.HostStats)
+	}
+}
+
+func (f *fixtureFleet) checkTermination(t *testing.T, id string) {
+	t.Helper()
+	instance := f.instances[id]
+	if !instance.terminated || !instance.workflowEnded || !instance.terminationConfirmed {
+		t.Fatalf("incomplete provider cleanup for %s", id)
 	}
 }
