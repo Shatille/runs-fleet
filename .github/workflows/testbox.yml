@@ -1,0 +1,35 @@
+name: TestBox
+run-name: TestBox ${{ inputs.box }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      box:
+        description: runs-fleet TestBox ID
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  testbox:
+    name: TestBox
+    if: github.run_attempt == 1
+    runs-on: runs-fleet=${{ github.run_id }}/cpu=2/spot=false/testbox=${{ inputs.box }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '20'
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: make build-admin-ui
+      - name: Serve TestBox
+        env:
+          TESTBOX_ID: ${{ inputs.box }}
+        run: exec /usr/local/bin/runs-fleet-testbox serve "$TESTBOX_ID"

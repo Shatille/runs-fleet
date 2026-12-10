@@ -45,6 +45,9 @@ CONTAINER_ID=$(sudo docker create ${RUNNER_IMAGE})
 sudo docker cp ${CONTAINER_ID}:/usr/local/bin/runs-fleet-agent /opt/runs-fleet/runs-fleet-agent
 sudo docker cp ${CONTAINER_ID}:/usr/local/bin/runs-fleet-buildx-shim /tmp/runs-fleet-buildx-shim
 sudo docker cp ${CONTAINER_ID}:/usr/local/bin/runs-fleet-mirror-proxy /tmp/runs-fleet-mirror-proxy
+sudo docker cp ${CONTAINER_ID}:/usr/local/bin/runs-fleet-testbox /tmp/runs-fleet-testbox
+sudo install -m 0755 -o root -g root /tmp/runs-fleet-testbox /usr/local/bin/runs-fleet-testbox
+sudo rm -f /tmp/runs-fleet-testbox
 sudo docker cp ${CONTAINER_ID}:/usr/local/bin/runs-fleet-gocacheprog /tmp/runs-fleet-gocacheprog
 sudo docker rm ${CONTAINER_ID}
 

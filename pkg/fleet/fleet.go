@@ -140,6 +140,7 @@ func fleetCapacityLabel(useSpot bool) string {
 
 // LaunchSpec defines EC2 instance launch parameters for workflow job.
 type LaunchSpec struct {
+	OriginalLabel string
 	RunID         int64
 	InstanceType  string   // Primary instance type (used if InstanceTypes is empty)
 	InstanceTypes []string // Multiple instance types for spot diversification (Phase 10)
@@ -188,6 +189,10 @@ func (m *Manager) CreateFleet(ctx context.Context, spec *LaunchSpec) ([]string, 
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
+	}
+
+	if id := spec.testboxID(); id != "" {
+		req.ClientToken = aws.String(id)
 	}
 
 	// Track the fleet-creation outcome for the fleet_create counter. The result
@@ -654,6 +659,13 @@ func (m *Manager) buildTags(spec *LaunchSpec) []types.Tag {
 			Key:   aws.String("runs-fleet:managed"),
 			Value: aws.String("true"),
 		},
+	}
+
+	if id := spec.testboxID(); id != "" {
+		tags = append(tags, types.Tag{Key: aws.String(TestboxTag), Value: aws.String(id)})
+		if m.config.TestboxTable != "" {
+			tags = append(tags, types.Tag{Key: aws.String("runs-fleet:testbox-table"), Value: &m.config.TestboxTable})
+		}
 	}
 
 	if spec.Pool != "" {

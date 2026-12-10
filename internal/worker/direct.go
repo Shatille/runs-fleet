@@ -124,6 +124,7 @@ func (p *DirectProcessor) ProcessJobDirect(ctx context.Context, job *queue.JobMe
 	}
 
 	spec := &fleet.LaunchSpec{
+		OriginalLabel: job.OriginalLabel,
 		RunID:         job.RunID,
 		InstanceType:  job.InstanceType,
 		InstanceTypes: job.InstanceTypes,

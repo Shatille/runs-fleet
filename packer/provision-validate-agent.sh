@@ -240,6 +240,7 @@ uv_entry="/opt/hostedtoolcache/uv/0.13.12/${uv_platform}"
 echo "  OK: tool cache helm 4.2, kubectl 1.35, protoc v25.6, uv 0.8 and 0.13.12, GraalVM CE 25 ($TOOLCACHE_PLATFORM)"
 
 echo "==> Validating Go build cache helper"
+test -x /usr/local/bin/runs-fleet-testbox
 GOCACHEPROG_HELPER=/usr/local/bin/runs-fleet-gocacheprog
 [ -x "$GOCACHEPROG_HELPER" ] || fail "$GOCACHEPROG_HELPER missing or not executable"
 # The agent engages the helper only when every user can execute it (jobs run

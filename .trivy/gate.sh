@@ -34,7 +34,7 @@ findings() {
   jq -r "$prog" "$report_file"
 }
 
-ours='(.Target | test("runs-fleet-agent|runs-fleet-buildx-shim|runs-fleet-mirror-proxy|runs-fleet-gocacheprog"))'
+ours='(.Target | test("runs-fleet-agent|runs-fleet-buildx-shim|runs-fleet-mirror-proxy|runs-fleet-gocacheprog|runs-fleet-testbox"))'
 controlled="select(.Class == \"os-pkgs\" or ${ours})"
 third_party="select((.Class == \"os-pkgs\" or ${ours}) | not)"
 

@@ -223,18 +223,22 @@ func main() {
 
 	runWorker(func(c context.Context) {
 		worker.RunEC2Worker(c, worker.EC2WorkerDeps{
-			Queue:        jobQueue,
-			Fleet:        fleetManager,
-			Pool:         poolManager,
-			Metrics:      metricsPublisher,
-			Runner:       runnerManager,
-			DB:           dbClient,
-			Config:       cfg,
-			SubnetIndex:  &subnetIndex,
-			LabelAliases: labelAliasResolver,
+			TestboxCanProvision: ws.testboxCanProvision,
+			Queue:               jobQueue,
+			Fleet:               fleetManager,
+			Pool:                poolManager,
+			Metrics:             metricsPublisher,
+			Runner:              runnerManager,
+			DB:                  dbClient,
+			Config:              cfg,
+			SubnetIndex:         &subnetIndex,
+			LabelAliases:        labelAliasResolver,
 		})
 	})
 	runWorker(func(c context.Context) { runCatalogRefreshLoop(c, catalogRefresh, catalogOK) })
+	if ws.testboxSweep != nil {
+		runWorker(ws.testboxSweep)
+	}
 	runWorker(poolManager.ReconcileLoop)
 	runWorker(eventHandler.Run)
 
@@ -517,21 +521,23 @@ type PoolReconcileNotifier interface {
 var validPoolName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
 
 type webhookServer struct {
-	cfg                *config.Config
-	awsCfg             aws.Config
-	sqsCfg             aws.Config
-	jobQueue           queue.Queue
-	dbClient           *db.Client
-	metricsPublisher   metrics.Publisher
-	directProcessor    *worker.DirectProcessor
-	directProcessorSem chan struct{}
-	poolNotifier       PoolReconcileNotifier
-	labelAliasResolver *gh.AliasResolver
-	fleetManager       *fleet.Manager
-	secretsStore       secrets.Store
-	housekeepingTasks  *housekeeping.Tasks
-	githubClient       *gh.Client
-	amiResolver        *fleet.AMIResolver
+	testboxCanProvision func(context.Context, string, string, int64, int) (bool, error)
+	testboxSweep        func(context.Context)
+	cfg                 *config.Config
+	awsCfg              aws.Config
+	sqsCfg              aws.Config
+	jobQueue            queue.Queue
+	dbClient            *db.Client
+	metricsPublisher    metrics.Publisher
+	directProcessor     *worker.DirectProcessor
+	directProcessorSem  chan struct{}
+	poolNotifier        PoolReconcileNotifier
+	labelAliasResolver  *gh.AliasResolver
+	fleetManager        *fleet.Manager
+	secretsStore        secrets.Store
+	housekeepingTasks   *housekeeping.Tasks
+	githubClient        *gh.Client
+	amiResolver         *fleet.AMIResolver
 
 	// shuttingDown flips true on SIGTERM so /ready reports 503 and the load
 	// balancer deregisters this task before the listener is closed.
@@ -540,6 +546,9 @@ type webhookServer struct {
 
 func (ws *webhookServer) setupHTTPRoutes(ctx context.Context, cacheServer *cache.Server, prometheusHandler http.Handler) (*http.ServeMux, error) {
 	mux := http.NewServeMux()
+	if err := ws.setupTestbox(ctx, mux); err != nil {
+		return nil, err
+	}
 
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -770,6 +779,13 @@ func (ws *webhookServer) processWebhookEvent(ctx context.Context, payload interf
 		return false, "", nil
 	}
 
+	if job := event.GetWorkflowJob(); job != nil && event.GetAction() == "queued" {
+		for _, label := range job.Labels {
+			if fleet.ReservedTestboxLabel(label) {
+				return false, "", nil
+			}
+		}
+	}
 	switch event.GetAction() {
 	case "queued":
 		jobMsg, err := handler.HandleWorkflowJobQueued(ctx, event, ws.jobQueue, ws.dbClient, ws.labelAliasResolver)

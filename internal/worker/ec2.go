@@ -86,14 +86,15 @@ type WarmPoolAssignerInterface interface {
 
 // EC2WorkerDeps holds dependencies for the EC2 worker.
 type EC2WorkerDeps struct {
-	Queue       queue.Queue
-	Fleet       *fleet.Manager
-	Pool        *pools.Manager
-	Metrics     metrics.Publisher
-	Runner      *runner.Manager
-	DB          *db.Client
-	Config      *config.Config
-	SubnetIndex *uint64
+	TestboxCanProvision func(context.Context, string, string, int64, int) (bool, error)
+	Queue               queue.Queue
+	Fleet               *fleet.Manager
+	Pool                *pools.Manager
+	Metrics             metrics.Publisher
+	Runner              *runner.Manager
+	DB                  *db.Client
+	Config              *config.Config
+	SubnetIndex         *uint64
 
 	// LabelAliases re-resolves custom-label retries, whose requeue messages carry
 	// only the registration label. Nil leaves alias retries unrecoverable.
@@ -238,6 +239,21 @@ func processEC2Message(ctx context.Context, deps EC2WorkerDeps, msg queue.Messag
 		return
 	}
 
+	if box := fleet.TestboxID(job.RunID, job.OriginalLabel); box != "" {
+		if deps.TestboxCanProvision == nil {
+			jobProcessed = true
+			return
+		}
+		allowed, checkErr := deps.TestboxCanProvision(ctx, box, job.Repo, job.RunID, job.RetryCount)
+		if checkErr != nil {
+			ec2Log.Error(ctx, "testbox reservation lookup failed", "error", checkErr)
+			return
+		}
+		if !allowed {
+			jobProcessed = true
+			return
+		}
+	}
 	retryCount = job.RetryCount
 
 	if tp := job.Traceparent; tp != "" {
@@ -321,6 +337,7 @@ func processEC2Message(ctx context.Context, deps EC2WorkerDeps, msg queue.Messag
 	}
 
 	spec := &fleet.LaunchSpec{
+		OriginalLabel: job.OriginalLabel,
 		RunID:         job.RunID,
 		InstanceType:  job.InstanceType,
 		InstanceTypes: job.InstanceTypes,
