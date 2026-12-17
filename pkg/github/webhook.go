@@ -119,7 +119,8 @@ type JobConfig struct {
 	AliasLabel string
 
 	// Storage configuration
-	StorageGiB int // Disk storage in GiB (from disk= label, e.g., disk=100)
+	ThroughputMiBps int
+	StorageGiB      int // Disk storage in GiB (from disk= label, e.g., disk=100)
 }
 
 // markerPrefix is the bare runs-fleet marker that identifies a runner label.
@@ -128,7 +129,7 @@ const markerPrefix = "runs-fleet"
 // ParseLabels extracts runner configuration from runs-fleet workflow job labels.
 //
 // The label is recognized in three forms, all of which parse the spec
-// (cpu/ram/family/gen/arch/pool/spot/disk) identically:
+// (cpu/ram/family/gen/arch/pool/spot/disk/throughput) identically:
 //
 //	runs-fleet                                            (marker only, all defaults)
 //	runs-fleet/cpu=4/arch=arm64/pool=default/spot=true    (marker + spec, no run-id)
@@ -176,6 +177,10 @@ func ParseLabelsWithAliases(labels []string, resolver *AliasResolver) (*JobConfi
 		}
 	} else {
 		return nil, errors.New("no runs-fleet label found")
+	}
+
+	if cfg.ThroughputMiBps > 0 {
+		cfg.Pool = ""
 	}
 
 	if err := ResolveFlexibleSpec(cfg); err != nil {
@@ -286,6 +291,13 @@ func parseLabelParts(cfg *JobConfig, parts []string) error {
 				return err
 			}
 			cfg.StorageGiB = diskGiB
+
+		case "throughput":
+			throughput, err := parseBoundedInt(value, 125, 750, "throughput")
+			if err != nil {
+				return err
+			}
+			cfg.ThroughputMiBps = throughput
 		}
 	}
 

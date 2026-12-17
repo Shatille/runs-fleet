@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,6 +32,7 @@ var fleetLog = logging.WithComponent(logging.LogTypeFleet, "manager")
 //
 //nolint:dupl // Mock struct in test file mirrors this interface - intentional pattern
 type EC2API interface {
+	LaunchTemplateAPI
 	CreateFleet(ctx context.Context, params *ec2.CreateFleetInput, optFns ...func(*ec2.Options)) (*ec2.CreateFleetOutput, error)
 	CreateTags(ctx context.Context, params *ec2.CreateTagsInput, optFns ...func(*ec2.Options)) (*ec2.CreateTagsOutput, error)
 	DeleteFleets(ctx context.Context, params *ec2.DeleteFleetsInput, optFns ...func(*ec2.Options)) (*ec2.DeleteFleetsOutput, error)
@@ -140,21 +142,22 @@ func fleetCapacityLabel(useSpot bool) string {
 
 // LaunchSpec defines EC2 instance launch parameters for workflow job.
 type LaunchSpec struct {
-	OriginalLabel string
-	RunID         int64
-	InstanceType  string   // Primary instance type (used if InstanceTypes is empty)
-	InstanceTypes []string // Multiple instance types for spot diversification (Phase 10)
-	SubnetID      string   // Single subnet; used as the fallback when SubnetIDs is empty
-	SubnetIDs     []string // All configured subnets; overrides span every AZ when non-empty
-	Spot          bool
-	Pool          string
-	Repo          string // Repository name for cost allocation (Role tag)
-	ForceOnDemand bool   // Force on-demand even if spot is preferred (for retries)
-	RetryCount    int    // Number of times this job has been retried
-	Arch          string // Architecture: amd64, arm64
-	StorageGiB    int    // Disk storage in GiB (0 = use launch template default)
-	Conditions    string // Resource conditions for instance naming (e.g., "arm64-cpu4-ram16")
-	Reason        string // Why this instance is being created (e.g., "ready_deficit", "stopped_replenish")
+	OriginalLabel   string
+	RunID           int64
+	InstanceType    string   // Primary instance type (used if InstanceTypes is empty)
+	InstanceTypes   []string // Multiple instance types for spot diversification (Phase 10)
+	SubnetID        string   // Single subnet; used as the fallback when SubnetIDs is empty
+	SubnetIDs       []string // All configured subnets; overrides span every AZ when non-empty
+	Spot            bool
+	Pool            string
+	Repo            string // Repository name for cost allocation (Role tag)
+	ForceOnDemand   bool   // Force on-demand even if spot is preferred (for retries)
+	RetryCount      int    // Number of times this job has been retried
+	Arch            string // Architecture: amd64, arm64
+	ThroughputMiBps int
+	StorageGiB      int    // Disk storage in GiB (0 = use launch template default)
+	Conditions      string // Resource conditions for instance naming (e.g., "arm64-cpu4-ram16")
+	Reason          string // Why this instance is being created (e.g., "ready_deficit", "stopped_replenish")
 }
 
 // CreateFleet launches EC2 instances using spot or on-demand capacity via FleetTypeInstant.
@@ -303,10 +306,38 @@ func (m *Manager) buildFleetRequest(ctx context.Context, spec *LaunchSpec, useSp
 		}},
 	}
 
-	if !useSpot {
-		return m.configureOnDemandRequest(ctx, req, spec)
+	if useSpot {
+		req, err = m.configureSpotRequest(ctx, req, spec, launchTemplateConfigs)
+	} else {
+		req, err = m.configureOnDemandRequest(ctx, req, spec)
 	}
-	return m.configureSpotRequest(ctx, req, spec, launchTemplateConfigs)
+	if err != nil {
+		return nil, err
+	}
+	for _, cfg := range req.LaunchTemplateConfigs {
+		volume, version, err := m.resolveLaunchStorage(ctx, spec, aws.ToString(cfg.LaunchTemplateSpecification.LaunchTemplateName))
+		if err != nil {
+			return nil, err
+		}
+		if volume == nil {
+			continue
+		}
+		cfg.LaunchTemplateSpecification.Version = aws.String(version)
+		mappings := []types.FleetBlockDeviceMappingRequest{{
+			DeviceName: aws.String(rootDevice),
+			Ebs: &types.FleetEbsBlockDeviceRequest{
+				VolumeSize:          volume.VolumeSize,
+				VolumeType:          volume.VolumeType,
+				Throughput:          volume.Throughput,
+				DeleteOnTermination: volume.DeleteOnTermination,
+				Encrypted:           volume.Encrypted,
+			},
+		}}
+		for i := range cfg.Overrides {
+			cfg.Overrides[i].BlockDeviceMappings = mappings
+		}
+	}
+	return req, nil
 }
 
 // ensureCatalogKnows merges instance types another replica admitted into this
@@ -339,7 +370,7 @@ func (m *Manager) configureOnDemandRequest(ctx context.Context, req *ec2.CreateF
 	// Span every configured AZ with the primary instance type so a single-AZ
 	// capacity shortfall does not fail the whole request.
 	req.LaunchTemplateConfigs = []types.FleetLaunchTemplateConfigRequest{
-		m.buildSingleArchConfig(arch, []string{primaryType}, m.resolveSubnets(ctx, spec), spec.StorageGiB),
+		m.buildSingleArchConfig(arch, []string{primaryType}, m.resolveSubnets(ctx, spec)),
 	}
 	return req, nil
 }
@@ -423,7 +454,7 @@ func (m *Manager) buildLaunchTemplateConfigs(ctx context.Context, spec *LaunchSp
 			}
 		}
 		return []types.FleetLaunchTemplateConfigRequest{
-			m.buildSingleArchConfig(spec.Arch, instanceTypes, subnets, spec.StorageGiB),
+			m.buildSingleArchConfig(spec.Arch, instanceTypes, subnets),
 		}, nil
 	}
 
@@ -442,7 +473,7 @@ func (m *Manager) buildLaunchTemplateConfigs(ctx context.Context, spec *LaunchSp
 	}
 
 	return []types.FleetLaunchTemplateConfigRequest{
-		m.buildSingleArchConfig(selectedArch, groupedTypes[selectedArch], subnets, spec.StorageGiB),
+		m.buildSingleArchConfig(selectedArch, groupedTypes[selectedArch], subnets),
 	}, nil
 }
 
@@ -591,13 +622,55 @@ func typesPerSubnet(numTypes, numSubnets int) int {
 	return per
 }
 
+const rootDevice = "/dev/xvda"
+const latestTemplateVersion = "$Latest"
+
+func (m *Manager) resolveLaunchStorage(ctx context.Context, spec *LaunchSpec, template string) (*types.EbsBlockDevice, string, error) {
+	if spec.StorageGiB == 0 && spec.ThroughputMiBps == 0 {
+		return nil, latestTemplateVersion, nil
+	}
+	volume := &types.EbsBlockDevice{
+		VolumeType:          types.VolumeTypeGp3,
+		DeleteOnTermination: aws.Bool(true),
+		Encrypted:           aws.Bool(true),
+	}
+	if spec.ThroughputMiBps > 0 {
+		volume.Throughput = aws.Int32(int32(spec.ThroughputMiBps))
+	}
+	if spec.StorageGiB > 0 {
+		volume.VolumeSize = aws.Int32(int32(spec.StorageGiB))
+		return volume, latestTemplateVersion, nil
+	}
+
+	out, err := m.ec2Client.DescribeLaunchTemplateVersions(ctx, &ec2.DescribeLaunchTemplateVersionsInput{
+		LaunchTemplateName: aws.String(template),
+		Versions:           []string{latestTemplateVersion},
+	})
+	if err != nil {
+		return nil, "", fmt.Errorf("read root volume size from %s: %w", template, err)
+	}
+	if len(out.LaunchTemplateVersions) == 0 {
+		return nil, "", fmt.Errorf("no latest version for launch template %s", template)
+	}
+	version := out.LaunchTemplateVersions[0]
+	if version.LaunchTemplateData == nil || aws.ToInt64(version.VersionNumber) <= 0 {
+		return nil, "", fmt.Errorf("incomplete launch template version for %s", template)
+	}
+	for _, mapping := range version.LaunchTemplateData.BlockDeviceMappings {
+		if aws.ToString(mapping.DeviceName) == rootDevice && mapping.Ebs != nil {
+			volume.VolumeSize = mapping.Ebs.VolumeSize
+			break
+		}
+	}
+	return volume, strconv.FormatInt(*version.VersionNumber, 10), nil
+}
+
 // buildSingleArchConfig creates a single launch template config for one architecture.
 // Overrides are the cross-product of (instance types) x (subnets) so a single
 // CreateFleet request spans every configured AZ. The total override count is
 // bounded by maxFleetOverrides; when (types x subnets) would exceed it, the
 // types-per-subnet count is trimmed so every subnet still appears at least once.
-// If storageGiB > 0, adds block device mappings to override root volume size.
-func (m *Manager) buildSingleArchConfig(arch string, instanceTypes, subnets []string, storageGiB int) types.FleetLaunchTemplateConfigRequest {
+func (m *Manager) buildSingleArchConfig(arch string, instanceTypes, subnets []string) types.FleetLaunchTemplateConfigRequest {
 	if len(subnets) == 0 {
 		subnets = []string{""}
 	}
@@ -614,21 +687,6 @@ func (m *Manager) buildSingleArchConfig(arch string, instanceTypes, subnets []st
 				override.SubnetId = aws.String(subnet)
 			}
 
-			// Add custom storage if specified (overrides launch template default)
-			if storageGiB > 0 {
-				override.BlockDeviceMappings = []types.FleetBlockDeviceMappingRequest{
-					{
-						DeviceName: aws.String("/dev/xvda"),
-						Ebs: &types.FleetEbsBlockDeviceRequest{
-							VolumeSize:          aws.Int32(int32(storageGiB)),
-							VolumeType:          types.VolumeTypeGp3,
-							DeleteOnTermination: aws.Bool(true),
-							Encrypted:           aws.Bool(true),
-						},
-					},
-				}
-			}
-
 			overrides = append(overrides, override)
 		}
 	}
@@ -636,7 +694,7 @@ func (m *Manager) buildSingleArchConfig(arch string, instanceTypes, subnets []st
 	return types.FleetLaunchTemplateConfigRequest{
 		LaunchTemplateSpecification: &types.FleetLaunchTemplateSpecificationRequest{
 			LaunchTemplateName: aws.String(m.getLaunchTemplateForArch(arch)),
-			Version:            aws.String("$Latest"),
+			Version:            aws.String(latestTemplateVersion),
 		},
 		Overrides: overrides,
 	}
@@ -1254,6 +1312,10 @@ func (m *Manager) CreateOnDemandInstance(ctx context.Context, spec *LaunchSpec) 
 		}
 	}
 	launchTemplateName := m.getLaunchTemplateForArch(arch)
+	volume, version, err := m.resolveLaunchStorage(ctx, spec, launchTemplateName)
+	if err != nil {
+		return "", err
+	}
 
 	subnets := spec.SubnetIDs
 	if len(subnets) == 0 {
@@ -1269,7 +1331,7 @@ func (m *Manager) CreateOnDemandInstance(ctx context.Context, spec *LaunchSpec) 
 		input := &ec2.RunInstancesInput{
 			LaunchTemplate: &types.LaunchTemplateSpecification{
 				LaunchTemplateName: aws.String(launchTemplateName),
-				Version:            aws.String("$Latest"),
+				Version:            aws.String(version),
 			},
 			InstanceType: types.InstanceType(spec.InstanceType),
 			SubnetId:     aws.String(subnet),
@@ -1283,18 +1345,8 @@ func (m *Manager) CreateOnDemandInstance(ctx context.Context, spec *LaunchSpec) 
 			},
 		}
 
-		if spec.StorageGiB > 0 {
-			input.BlockDeviceMappings = []types.BlockDeviceMapping{
-				{
-					DeviceName: aws.String("/dev/xvda"),
-					Ebs: &types.EbsBlockDevice{
-						VolumeSize:          aws.Int32(int32(spec.StorageGiB)),
-						VolumeType:          types.VolumeTypeGp3,
-						DeleteOnTermination: aws.Bool(true),
-						Encrypted:           aws.Bool(true),
-					},
-				},
-			}
+		if volume != nil {
+			input.BlockDeviceMappings = []types.BlockDeviceMapping{{DeviceName: aws.String(rootDevice), Ebs: volume}}
 		}
 
 		output, err := m.ec2Client.RunInstances(ctx, input)

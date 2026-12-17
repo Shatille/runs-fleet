@@ -124,20 +124,21 @@ func (p *DirectProcessor) ProcessJobDirect(ctx context.Context, job *queue.JobMe
 	}
 
 	spec := &fleet.LaunchSpec{
-		OriginalLabel: job.OriginalLabel,
-		RunID:         job.RunID,
-		InstanceType:  job.InstanceType,
-		InstanceTypes: job.InstanceTypes,
-		SubnetID:      SelectSubnet(p.Config, p.SubnetIndex),
-		SubnetIDs:     p.Config.SubnetIDs,
-		Spot:          job.Spot,
-		Pool:          job.Pool,
-		Repo:          job.Repo,
-		ForceOnDemand: job.ForceOnDemand,
-		RetryCount:    job.RetryCount,
-		Arch:          job.Arch,
-		StorageGiB:    job.StorageGiB,
-		Conditions:    BuildRunnerConditions(job),
+		OriginalLabel:   job.OriginalLabel,
+		RunID:           job.RunID,
+		InstanceType:    job.InstanceType,
+		InstanceTypes:   job.InstanceTypes,
+		SubnetID:        SelectSubnet(p.Config, p.SubnetIndex),
+		SubnetIDs:       p.Config.SubnetIDs,
+		Spot:            job.Spot,
+		Pool:            job.Pool,
+		Repo:            job.Repo,
+		ForceOnDemand:   job.ForceOnDemand,
+		RetryCount:      job.RetryCount,
+		Arch:            job.Arch,
+		StorageGiB:      job.StorageGiB,
+		ThroughputMiBps: job.ThroughputMiBps,
+		Conditions:      BuildRunnerConditions(job),
 	}
 
 	instanceIDs, err := p.createFleet(ctx, spec)

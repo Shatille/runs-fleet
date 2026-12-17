@@ -337,20 +337,21 @@ func processEC2Message(ctx context.Context, deps EC2WorkerDeps, msg queue.Messag
 	}
 
 	spec := &fleet.LaunchSpec{
-		OriginalLabel: job.OriginalLabel,
-		RunID:         job.RunID,
-		InstanceType:  job.InstanceType,
-		InstanceTypes: job.InstanceTypes,
-		SubnetID:      SelectSubnet(deps.Config, deps.SubnetIndex),
-		SubnetIDs:     deps.Config.SubnetIDs,
-		Spot:          job.Spot,
-		Pool:          job.Pool,
-		Repo:          job.Repo,
-		ForceOnDemand: job.ForceOnDemand,
-		RetryCount:    job.RetryCount,
-		Arch:          job.Arch,
-		StorageGiB:    job.StorageGiB,
-		Conditions:    BuildRunnerConditions(&job),
+		OriginalLabel:   job.OriginalLabel,
+		RunID:           job.RunID,
+		InstanceType:    job.InstanceType,
+		InstanceTypes:   job.InstanceTypes,
+		SubnetID:        SelectSubnet(deps.Config, deps.SubnetIndex),
+		SubnetIDs:       deps.Config.SubnetIDs,
+		Spot:            job.Spot,
+		Pool:            job.Pool,
+		Repo:            job.Repo,
+		ForceOnDemand:   job.ForceOnDemand,
+		RetryCount:      job.RetryCount,
+		Arch:            job.Arch,
+		StorageGiB:      job.StorageGiB,
+		ThroughputMiBps: job.ThroughputMiBps,
+		Conditions:      BuildRunnerConditions(&job),
 	}
 
 	instanceIDs, err := deps.createFleet(ctx, spec)

@@ -51,19 +51,20 @@ type Message struct {
 
 // JobMessage represents workflow job configuration for queue transport.
 type JobMessage struct {
-	JobID         int64    `json:"job_id,omitempty"`
-	RunID         int64    `json:"run_id"`
-	Repo          string   `json:"repo,omitempty"`
-	InstanceType  string   `json:"instance_type"`
-	Pool          string   `json:"pool,omitempty"`
-	Spot          bool     `json:"spot"`
-	OriginalLabel string   `json:"original_label,omitempty"`
-	RetryCount    int      `json:"retry_count,omitempty"`
-	ForceOnDemand bool     `json:"force_on_demand,omitempty"`
-	Arch          string   `json:"arch,omitempty"` // amd64, arm64
-	InstanceTypes []string `json:"instance_types,omitempty"`
-	StorageGiB    int      `json:"storage_gib,omitempty"` // Disk storage in GiB
-	Traceparent   string   `json:"traceparent,omitempty"`
+	JobID           int64    `json:"job_id,omitempty"`
+	RunID           int64    `json:"run_id"`
+	Repo            string   `json:"repo,omitempty"`
+	InstanceType    string   `json:"instance_type"`
+	Pool            string   `json:"pool,omitempty"`
+	Spot            bool     `json:"spot"`
+	OriginalLabel   string   `json:"original_label,omitempty"`
+	RetryCount      int      `json:"retry_count,omitempty"`
+	ForceOnDemand   bool     `json:"force_on_demand,omitempty"`
+	Arch            string   `json:"arch,omitempty"` // amd64, arm64
+	InstanceTypes   []string `json:"instance_types,omitempty"`
+	ThroughputMiBps int      `json:"throughput_mibps,omitempty"`
+	StorageGiB      int      `json:"storage_gib,omitempty"` // Disk storage in GiB
+	Traceparent     string   `json:"traceparent,omitempty"`
 
 	// Flexible instance spec for multi-spec pool matching
 	CPUMin   int      `json:"cpu_min,omitempty"`

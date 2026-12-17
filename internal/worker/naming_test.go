@@ -27,14 +27,15 @@ func TestBuildRunnerConditions(t *testing.T) {
 		{
 			name: "all resource labels",
 			job: &queue.JobMessage{
-				Arch:       "amd64",
-				CPUMin:     8,
-				RAMMin:     16,
-				StorageGiB: 200,
-				Families:   []string{"c7g", "m7g"},
-				Gen:        8,
+				Arch:            "amd64",
+				CPUMin:          8,
+				RAMMin:          16,
+				StorageGiB:      200,
+				ThroughputMiBps: 250,
+				Families:        []string{"c7g", "m7g"},
+				Gen:             8,
 			},
-			want: "amd64-cpu8-ram16-disk200-c7g-m7g-gen8",
+			want: "amd64-cpu8-ram16-disk200-throughput250-c7g-m7g-gen8",
 		},
 		{
 			name: "cpu and ram without arch",

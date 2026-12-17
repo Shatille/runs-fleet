@@ -35,6 +35,7 @@ func (e *mockAPIError) ErrorFault() smithy.ErrorFault { return smithy.FaultUnkno
 
 //nolint:dupl // Intentionally mirrors EC2API interface for testing
 type mockEC2Client struct {
+	LaunchTemplateAPI
 	CreateFleetFunc                   func(ctx context.Context, params *ec2.CreateFleetInput, optFns ...func(*ec2.Options)) (*ec2.CreateFleetOutput, error)
 	CreateTagsFunc                    func(ctx context.Context, params *ec2.CreateTagsInput, optFns ...func(*ec2.Options)) (*ec2.CreateTagsOutput, error)
 	DeleteFleetsFunc                  func(ctx context.Context, params *ec2.DeleteFleetsInput, optFns ...func(*ec2.Options)) (*ec2.DeleteFleetsOutput, error)
@@ -1691,13 +1692,16 @@ func TestCreateOnDemandInstance(t *testing.T) {
 	})
 
 	t.Run("Creates on-demand instance with storage", func(t *testing.T) {
-		spec := &LaunchSpec{RunID: 12345, InstanceType: "c7g.xlarge", SubnetID: "subnet-1", Pool: "default", Arch: "arm64", StorageGiB: 100}
+		spec := &LaunchSpec{RunID: 12345, InstanceType: "c7g.xlarge", SubnetID: "subnet-1", Pool: "default", Arch: "arm64", StorageGiB: 100, ThroughputMiBps: 250}
 		mock := &mockEC2Client{
 			RunInstancesFunc: func(_ context.Context, params *ec2.RunInstancesInput, _ ...func(*ec2.Options)) (*ec2.RunInstancesOutput, error) {
 				if len(params.BlockDeviceMappings) == 0 {
 					t.Error("BlockDeviceMappings should not be empty when StorageGiB > 0")
 				} else {
 					bdm := params.BlockDeviceMappings[0]
+					if aws.ToInt32(bdm.Ebs.Throughput) != 250 {
+						t.Errorf("Throughput = %d, want 250", aws.ToInt32(bdm.Ebs.Throughput))
+					}
 					if aws.ToInt32(bdm.Ebs.VolumeSize) != 100 {
 						t.Errorf("VolumeSize = %d, want 100", aws.ToInt32(bdm.Ebs.VolumeSize))
 					}
@@ -2682,5 +2686,97 @@ func TestLaunchLearnsTypeAbsentFromSnapshot(t *testing.T) {
 	}
 	if got := lookups.Load(); got != 2 {
 		t.Errorf("DescribeInstanceTypes calls = %d, want 2", got)
+	}
+}
+
+func TestFleetThroughput(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		spot        bool
+		disk        int
+		wantSize    int32
+		wantReads   int
+		wantVersion string
+	}{
+		{"template size", true, 0, 40, 1, "17"},
+		{"on-demand template size", false, 0, 40, 1, "17"},
+		{"explicit size", false, 150, 150, 0, "$Latest"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			templates := &mockLaunchTemplateAPI{byName: map[string]*types.LaunchTemplateVersion{
+				arm64Template: {VersionNumber: aws.Int64(17), LaunchTemplateData: &types.ResponseLaunchTemplateData{
+					BlockDeviceMappings: []types.LaunchTemplateBlockDeviceMapping{
+						{DeviceName: aws.String("/dev/xvdb"), Ebs: &types.LaunchTemplateEbsBlockDevice{VolumeSize: aws.Int32(500)}},
+						{DeviceName: aws.String("/dev/xvda"), Ebs: &types.LaunchTemplateEbsBlockDevice{VolumeSize: aws.Int32(40)}},
+					},
+				}},
+			}}
+			m := &Manager{ec2Client: &mockEC2Client{LaunchTemplateAPI: templates}, config: &config.Config{}}
+			spec := &LaunchSpec{InstanceType: "c7g.xlarge", Arch: "arm64", SubnetIDs: []string{"subnet-a", "subnet-b"}, StorageGiB: tt.disk, ThroughputMiBps: 250}
+			req, err := m.buildFleetRequest(context.Background(), spec, tt.spot, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v := aws.ToString(req.LaunchTemplateConfigs[0].LaunchTemplateSpecification.Version); v != tt.wantVersion {
+				t.Fatalf("launch template version = %s, want %s", v, tt.wantVersion)
+			}
+			overrides := req.LaunchTemplateConfigs[0].Overrides
+			if len(overrides) != 2 || templates.callCount() != tt.wantReads {
+				t.Fatalf("overrides=%d template reads=%d", len(overrides), templates.callCount())
+			}
+			for _, override := range overrides {
+				mappings := override.BlockDeviceMappings
+				if len(mappings) != 1 || aws.ToString(mappings[0].DeviceName) != "/dev/xvda" {
+					t.Fatalf("unexpected mappings: %+v", mappings)
+				}
+				ebs := mappings[0].Ebs
+				if ebs == nil || aws.ToInt32(ebs.Throughput) != 250 || aws.ToInt32(ebs.VolumeSize) != tt.wantSize || ebs.Iops != nil || ebs.VolumeType != types.VolumeTypeGp3 || !aws.ToBool(ebs.Encrypted) || !aws.ToBool(ebs.DeleteOnTermination) {
+					t.Errorf("unexpected EBS override: %+v", ebs)
+				}
+			}
+		})
+	}
+}
+
+func TestThroughputTemplateLookupFailure(t *testing.T) {
+	denied := errors.New("access denied")
+	m := &Manager{ec2Client: &mockEC2Client{LaunchTemplateAPI: &mockLaunchTemplateAPI{err: denied}}, config: &config.Config{}}
+	spec := &LaunchSpec{InstanceType: "c7g.xlarge", Arch: "arm64", ThroughputMiBps: 250}
+	if _, err := m.buildFleetRequest(context.Background(), spec, false, nil); !errors.Is(err, denied) {
+		t.Fatalf("expected template error, got %v", err)
+	}
+}
+
+func TestThroughputRequiresTemplateVersion(t *testing.T) {
+	templates := &mockLaunchTemplateAPI{byName: map[string]*types.LaunchTemplateVersion{
+		arm64Template: {LaunchTemplateData: &types.ResponseLaunchTemplateData{}},
+	}}
+	m := &Manager{ec2Client: &mockEC2Client{LaunchTemplateAPI: templates}, config: &config.Config{}}
+	spec := &LaunchSpec{InstanceType: "c7g.xlarge", Arch: "arm64", ThroughputMiBps: 250}
+	if _, err := m.buildFleetRequest(context.Background(), spec, true, nil); err == nil {
+		t.Fatal("expected an error for an unversioned launch template")
+	}
+}
+
+func TestThroughputRunInstancesUsesInspectedVersion(t *testing.T) {
+	templates := &mockLaunchTemplateAPI{byName: map[string]*types.LaunchTemplateVersion{
+		arm64Template: {VersionNumber: aws.Int64(42), LaunchTemplateData: &types.ResponseLaunchTemplateData{
+			BlockDeviceMappings: []types.LaunchTemplateBlockDeviceMapping{
+				{DeviceName: aws.String("/dev/xvda"), Ebs: &types.LaunchTemplateEbsBlockDevice{VolumeSize: aws.Int32(60)}},
+			},
+		}},
+	}}
+	client := &mockEC2Client{
+		LaunchTemplateAPI: templates,
+		RunInstancesFunc: func(_ context.Context, in *ec2.RunInstancesInput, _ ...func(*ec2.Options)) (*ec2.RunInstancesOutput, error) {
+			if aws.ToString(in.LaunchTemplate.Version) != "42" || aws.ToInt32(in.BlockDeviceMappings[0].Ebs.VolumeSize) != 60 {
+				t.Error("expected the inspected template version and its disk size")
+			}
+			return &ec2.RunInstancesOutput{Instances: []types.Instance{{InstanceId: aws.String(testInstanceID)}}}, nil
+		},
+	}
+	m := &Manager{ec2Client: client, config: &config.Config{}}
+	if _, err := m.CreateOnDemandInstance(context.Background(), &LaunchSpec{InstanceType: "c7g.xlarge", Arch: "arm64", ThroughputMiBps: 250}); err != nil {
+		t.Fatal(err)
 	}
 }
