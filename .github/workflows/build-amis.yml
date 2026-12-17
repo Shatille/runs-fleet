@@ -374,6 +374,11 @@ jobs:
     name: Cleanup Old AMIs
     needs: build-runner-ami
     if: needs.build-runner-ami.result == 'success'
+    # Shared across refs: a branch dispatch and a main run would otherwise
+    # race to delete the same AMIs and fail on the loser's NotFound.
+    concurrency:
+      group: build-amis-cleanup
+      cancel-in-progress: false
     runs-on: ${{ (inputs.use_fallback_runners || github.repository == 'Shatille/runs-fleet' || github.event.repository.visibility == 'public') && 'ubuntu-latest' || format('runs-fleet={0}/cpu=4', github.run_id) }}
     steps:
       - name: Configure AWS credentials
@@ -382,21 +387,62 @@ jobs:
           role-to-assume: ${{ secrets.AWS_IAM_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Deregister old AMIs (keep latest 2)
+      # Deregistering an AMI leaves its EBS snapshots behind, still billed, so
+      # each old AMI's snapshots are read first and deleted after it.
+      - name: Deregister old AMIs and delete their snapshots
         run: |
-          for arch in arm64 amd64; do
-            OLD_AMIS=$(aws ec2 describe-images \
+          set -euo pipefail
+          failed=0
+          for spec in runs-fleet-runner-arm64:2 runs-fleet-runner-amd64:2 runner-base-arm64:1 runner-base-amd64:1; do
+            prefix="${spec%:*}"
+            keep="${spec#*:}"
+            old_amis=$(aws ec2 describe-images \
               --owners self \
-              --filters "Name=name,Values=runs-fleet-runner-${arch}-*" \
-              --query 'sort_by(Images, &CreationDate)[:-2].[ImageId]' \
+              --filters "Name=name,Values=${prefix}-*" \
+              --query "sort_by(Images, &CreationDate)[:-${keep}].ImageId" \
               --output text)
 
-            for ami in $OLD_AMIS; do
-              if [ "$ami" != "None" ] && [ -n "$ami" ]; then
-                echo "Deregistering $ami"
-                aws ec2 deregister-image --image-id "$ami" || true
-              fi
+            for ami in $old_amis; do
+              [ "$ami" = "None" ] && continue
+              snapshots=$(aws ec2 describe-images \
+                --image-ids "$ami" \
+                --query 'Images[0].BlockDeviceMappings[].Ebs.SnapshotId' \
+                --output text)
+              echo "Deregistering $ami ($prefix)"
+              aws ec2 deregister-image --image-id "$ami"
+              for snap in $snapshots; do
+                [ "$snap" = "None" ] && continue
+                echo "Deleting $snap"
+                aws ec2 delete-snapshot --snapshot-id "$snap" || {
+                  echo "::error::failed to delete $snap from $ami"
+                  failed=1
+                }
+              done
             done
+          done
+          exit "$failed"
+
+      # Catches snapshots whose AMI was deregistered without them: by earlier
+      # versions of the step above, or by a run that died between the two calls.
+      # The 1-day age gate keeps it clear of an in-flight CreateImage.
+      - name: Delete Packer snapshots no AMI references
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          cutoff=$(date -u -d '1 day ago' +%Y-%m-%dT%H:%M:%S)
+          in_use=$(aws ec2 describe-images \
+            --owners self \
+            --query 'Images[].BlockDeviceMappings[].Ebs.SnapshotId' \
+            --output text | tr '\t' '\n' | sort -u)
+          candidates=$(aws ec2 describe-snapshots \
+            --owner-ids self \
+            --filters "Name=tag:created-by,Values=runs-fleet-packer" \
+            --query "Snapshots[?StartTime<='${cutoff}'].SnapshotId" \
+            --output text | tr '\t' '\n' | sort -u)
+
+          for snap in $(comm -23 <(echo "$candidates") <(echo "$in_use")); do
+            echo "Deleting orphaned $snap"
+            aws ec2 delete-snapshot --snapshot-id "$snap"
           done
 
   # Sweep Packer builder instances orphaned by hard-kill scenarios that
