@@ -463,7 +463,6 @@ resource "aws_iam_role_policy" "ci" {
         # Packer builder lifecycle, scoped to packer-tagged resources.
         Effect = "Allow"
         Action = [
-          "ec2:DeleteSnapshot",
           "ec2:DeleteVolume",
           "ec2:GetPasswordData",
           "ec2:StopInstances",
@@ -471,12 +470,24 @@ resource "aws_iam_role_policy" "ci" {
         ]
         Resource = [
           "arn:aws:ec2:${var.region}:${var.account_id}:instance/*",
-          "arn:aws:ec2:${var.region}:${var.account_id}:snapshot/*",
           "arn:aws:ec2:${var.region}:${var.account_id}:volume/*",
         ]
         Condition = {
           StringEquals = {
             "aws:ResourceTag/created-by" = var.packer_created_by_tag_value
+          }
+        }
+      },
+      {
+        # EC2 evaluates DeleteSnapshot against an ARN with no account ID, so
+        # ownership is pinned by ec2:Owner instead.
+        Effect   = "Allow"
+        Action   = ["ec2:DeleteSnapshot"]
+        Resource = "arn:aws:ec2:${var.region}::snapshot/*"
+        Condition = {
+          StringEquals = {
+            "aws:ResourceTag/created-by" = var.packer_created_by_tag_value
+            "ec2:Owner"                  = var.account_id
           }
         }
       },
