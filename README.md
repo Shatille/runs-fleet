@@ -1,7 +1,7 @@
 # runs-fleet
 
-[![CI](https://github.com/Shatille/runs-fleet/actions/workflows/ci.yml/badge.svg)](https://github.com/Shatille/runs-fleet/actions/workflows/ci.yml)
-[![Coverage](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/Shavakan/089a4c604db357e35ee33f10be5a1bbf/raw/runs-fleet-coverage.json)](https://github.com/Shatille/runs-fleet)
+[![CI](https://github.com/Shavakan/runs-fleet/actions/workflows/ci.yml/badge.svg)](https://github.com/Shavakan/runs-fleet/actions/workflows/ci.yml)
+[![Coverage](https://img.shields.io/endpoint?url=https://gist.githubusercontent.com/Shavakan/089a4c604db357e35ee33f10be5a1bbf/raw/runs-fleet-coverage.json)](https://github.com/Shavakan/runs-fleet)
 
 > Self-hosted ephemeral GitHub Actions runners on AWS
 
@@ -133,7 +133,7 @@ After the first successful AMI lands in the launch template, subsequent builds r
 
 ```bash
 # Setup
-git clone https://github.com/Shatille/runs-fleet.git && cd runs-fleet
+git clone https://github.com/Shavakan/runs-fleet.git && cd runs-fleet
 cp .envrc.example .envrc && direnv allow
 
 # Build
