@@ -114,15 +114,15 @@ sudo systemctl enable docker
 sudo usermod -aG docker ec2-user
 
 echo "==> Installing Docker Compose (${COMPOSE_ARCH})"
-DOCKER_COMPOSE_VERSION="5.7.2"
+DOCKER_COMPOSE_VERSION="5.8.1"
 # Digests pinned in-repo rather than fetched from the release page, so the
 # trust anchor is this repo (upstream publishes no artifact signatures).
 # Update together with the version bump; must match the runner image
 # COMPOSE_* ARGs in docker/runner/Dockerfile (enforced in CI by
 # .github/scripts/check-pin-sync.sh).
 case "${COMPOSE_ARCH}" in
-  x86_64)  DOCKER_COMPOSE_SHA256="e14235d9c622c5bd57eb8adeed4a0f7308c7f3862e6812dd843f6fe27f1307cc" ;;
-  aarch64) DOCKER_COMPOSE_SHA256="e3afd91588e494ff309fced4ad40c5fa93ababe54c1c2eeffe90865719d8d0db" ;;
+  x86_64)  DOCKER_COMPOSE_SHA256="cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359" ;;
+  aarch64) DOCKER_COMPOSE_SHA256="e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce" ;;
   *) echo "Unsupported compose arch: ${COMPOSE_ARCH}"; exit 1 ;;
 esac
 COMPOSE_BINARY="docker-compose-linux-${COMPOSE_ARCH}"

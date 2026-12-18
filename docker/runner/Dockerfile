@@ -2,7 +2,7 @@
 # Built on the official GitHub Actions runner image. Multi-arch (amd64/arm64).
 
 ARG TARGETARCH
-ARG RUNNER_BASE_TAG=2.338.2
+ARG RUNNER_BASE_TAG=2.339.1
 
 # Stage 1: Build the runs-fleet agent binary
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS builder
@@ -101,11 +101,11 @@ RUN set -ex; \
 # host AMI pins the same buildx and compose versions in
 # packer/provision-base.sh — bump both places together.
 ARG BUILDX_VERSION=0.39.1
-ARG COMPOSE_VERSION=5.7.2
+ARG COMPOSE_VERSION=5.8.1
 ARG BUILDX_SHA256_AMD64=903090816da68f8bc1a2ff5346dd163a5adacfce4548d003c75df42cd47a9bf4
 ARG BUILDX_SHA256_ARM64=05c88e0f9152825e609a1cdb391faf14d5f94d23d071eaecb87bae69d98da8b8
-ARG COMPOSE_SHA256_AMD64=e14235d9c622c5bd57eb8adeed4a0f7308c7f3862e6812dd843f6fe27f1307cc
-ARG COMPOSE_SHA256_ARM64=e3afd91588e494ff309fced4ad40c5fa93ababe54c1c2eeffe90865719d8d0db
+ARG COMPOSE_SHA256_AMD64=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359
+ARG COMPOSE_SHA256_ARM64=e169103deb35aa6633a78eca0a2a0658275d573dd689a33c839c71badfa00cce
 RUN set -ex; \
     case "${TARGETARCH}" in \
         amd64) COMPOSE_ARCH=x86_64; BUILDX_SHA256="${BUILDX_SHA256_AMD64}"; COMPOSE_SHA256="${COMPOSE_SHA256_AMD64}" ;; \
