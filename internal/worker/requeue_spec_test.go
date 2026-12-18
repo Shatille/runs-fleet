@@ -89,7 +89,8 @@ func TestRequeuedJobNeverRegistersARM64LabelOnIncompatibleWarmRunner(t *testing.
 func TestRecoveredJobColdStartRetainsRequestedPlacement(t *testing.T) {
 	job := housekeeping.BuildRequeueMessage(housekeeping.RequeueableJob{
 		JobID: 123, RunID: 456, Repo: "owner/repo", InstanceType: "m6i.large",
-		OriginalLabel: "runs-fleet/cpu=8/arch=arm64/disk=256",
+		Pool:          "ci",
+		OriginalLabel: "runs-fleet/cpu=8/arch=arm64/disk=256/pool=ci/throughput=250",
 	})
 	body, err := json.Marshal(job)
 	if err != nil {
@@ -103,6 +104,9 @@ func TestRecoveredJobColdStartRetainsRequestedPlacement(t *testing.T) {
 		Queue: &mockQueueEC2{DeleteMessageFunc: func(context.Context, string) error { acknowledged = true; return nil }},
 		CreateFleetFn: func(_ context.Context, spec *fleet.LaunchSpec) ([]string, error) {
 			launched = true
+			if spec.ThroughputMiBps != 250 || spec.Pool != "" {
+				t.Errorf("incorrect throughput placement: %+v", spec)
+			}
 			if spec.Arch != gh.ArchARM64 || spec.StorageGiB != 256 || !spec.ForceOnDemand || spec.Spot {
 				t.Errorf("incorrect recovered launch: %+v", spec)
 			}

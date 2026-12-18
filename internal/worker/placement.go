@@ -26,6 +26,10 @@ func recoverJobPlacement(job *queue.JobMessage, aliases *gh.AliasResolver) error
 		job.Arch, job.Families, job.Gen = cfg.Arch, cfg.Families, cfg.Gen
 		job.InstanceType, job.InstanceTypes = cfg.InstanceType, cfg.InstanceTypes
 		job.StorageGiB = cfg.StorageGiB
+		job.ThroughputMiBps = cfg.ThroughputMiBps
+		if job.ThroughputMiBps > 0 {
+			job.Pool = ""
+		}
 		return nil
 	}
 

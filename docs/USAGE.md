@@ -28,6 +28,7 @@ authoritative).
 | `family=<list>` | Instance families (e.g., `family=c7g+m7g`) |
 | `gen=<n>` | Instance generation (1-10). E.g., `gen=8` for Graviton4. Default: any generation |
 | `disk=<size>` | Disk size in GiB (1-16384) |
+| `throughput=<n>` | gp3 root volume throughput in MiB/s (125-750). Forces a cold start |
 | `pool=<name>` | Warm pool name (must be ≤63 chars; alphanumeric, `-`, `_`) |
 | `spot=false` | Force on-demand for cold-start (warm pool is always on-demand) |
 
@@ -100,7 +101,25 @@ Disk size: `disk=<size>` in GiB (1-16384):
 runs-on: "runs-fleet/cpu=4/arch=arm64/disk=200"
 ```
 
-> **Cost note:** gp3 EBS storage costs ~$0.08/GB-month. Large disks add up quickly (e.g., 1TB = $80/month).
+## Root Volume Throughput
+
+To request 250 MiB/s on the gp3 root volume and keep the launch template's disk size, use `throughput=250` alone.
+
+```yaml
+runs-on: "runs-fleet/cpu=4/throughput=250"
+```
+
+To set both the disk size and throughput, combine the selectors.
+
+```yaml
+runs-on: "runs-fleet/cpu=4/disk=100/throughput=250"
+```
+
+The selector accepts whole numbers from 125 to 750 MiB/s. The upper bound keeps gp3 at its included 3,000 IOPS. AWS [charges for throughput above 125 MiB/s](https://aws.amazon.com/ebs/pricing/). The instance's EBS bandwidth can limit actual throughput.
+
+Any explicit `throughput=` value, including 125, forces a new instance because warm runners already have a provisioned disk. This takes precedence over `pool=` and pools derived from aliases. Omit `throughput=` to keep normal pool routing and storage defaults.
+
+For throughput-only requests, the orchestrator reads the selected launch template with `ec2:DescribeLaunchTemplateVersions` to preserve its root volume size.
 
 ## Build Cache
 

@@ -9,7 +9,7 @@ import (
 
 // BuildRunnerConditions builds a conditions string from job resource labels.
 // Used in runner names and EC2 Name tags to identify the instance spec.
-// Format: arch-cpuN-ramN-diskN-families-genN (only specified labels included)
+// Format: arch-cpuN-ramN-diskN-throughputN-families-genN (only specified labels included)
 func BuildRunnerConditions(job *queue.JobMessage) string {
 	var parts []string
 
@@ -24,6 +24,9 @@ func BuildRunnerConditions(job *queue.JobMessage) string {
 	}
 	if job.StorageGiB > 0 {
 		parts = append(parts, fmt.Sprintf("disk%d", job.StorageGiB))
+	}
+	if job.ThroughputMiBps > 0 {
+		parts = append(parts, fmt.Sprintf("throughput%d", job.ThroughputMiBps))
 	}
 	if len(job.Families) > 0 {
 		parts = append(parts, strings.Join(job.Families, "-"))

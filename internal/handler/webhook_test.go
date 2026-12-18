@@ -922,7 +922,7 @@ func TestHandleWorkflowJobQueued_DiskStorage(t *testing.T) {
 		WorkflowJob: &github.WorkflowJob{
 			ID:     github.Int64(12345),
 			Name:   github.String("test-job"),
-			Labels: []string{"runs-fleet=67890/cpu=4/arch=arm64/disk=100"},
+			Labels: []string{"runs-fleet=67890/cpu=4/arch=arm64/disk=100/throughput=250"},
 		},
 		Repo: &github.Repository{
 			FullName: github.String("owner/repo"),
@@ -938,6 +938,9 @@ func TestHandleWorkflowJobQueued_DiskStorage(t *testing.T) {
 	if msg == nil {
 		t.Fatal("HandleWorkflowJobQueued() expected message, got nil")
 		return
+	}
+	if msg.ThroughputMiBps != 250 {
+		t.Errorf("ThroughputMiBps = %d, want 250", msg.ThroughputMiBps)
 	}
 	if msg.StorageGiB != 100 {
 		t.Errorf("StorageGiB = %d, want 100", msg.StorageGiB)

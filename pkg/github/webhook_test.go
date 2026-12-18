@@ -1286,3 +1286,30 @@ func TestParseLabels_ArchSynonyms(t *testing.T) {
 		})
 	}
 }
+
+func TestParseLabelsThroughput(t *testing.T) {
+	aliases, err := ParseAliasRules(`[{"match":"fast","spec":"cpu=4/throughput=250"}]`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for label, want := range map[string]int{
+		"runs-fleet":                            0,
+		"runs-fleet/throughput=125":             125,
+		"runs-fleet=123/throughput=750/pool=ci": 750,
+		"runs-fleet/pool=ci/throughput=250":     250,
+		"fast":                                  250,
+	} {
+		got, err := ParseLabelsWithAliases([]string{label}, aliases)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.ThroughputMiBps != want || got.Pool != "" || got.OriginalLabel != label {
+			t.Errorf("%s: unexpected placement %+v", label, got)
+		}
+	}
+	for _, value := range []string{"", "0", "-125", "124", "751", "250.5", "250MiB"} {
+		if _, err := ParseLabels([]string{"runs-fleet/throughput=" + value}); err == nil {
+			t.Errorf("accepted throughput %q", value)
+		}
+	}
+}

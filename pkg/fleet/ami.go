@@ -55,7 +55,7 @@ type CurrentAMI struct {
 
 // AMIResolver caches the per-architecture reference AMI.
 //
-// Every launch path pins $Latest, so $Latest — not $Default — is what a new
+// Every launch path selects $Latest, so $Latest — not $Default — is what a new
 // instance actually gets, and therefore what "stale" means.
 type AMIResolver struct {
 	api          LaunchTemplateAPI
@@ -182,7 +182,7 @@ func (r *AMIResolver) resolveArch(ctx context.Context, arch, suffix string) (Cur
 	name := r.templateBase + "-" + suffix
 	out, err := r.api.DescribeLaunchTemplateVersions(ctx, &ec2.DescribeLaunchTemplateVersionsInput{
 		LaunchTemplateName: aws.String(name),
-		Versions:           []string{"$Latest"},
+		Versions:           []string{latestTemplateVersion},
 	})
 	if err != nil || len(out.LaunchTemplateVersions) == 0 {
 		return CurrentAMI{}, false

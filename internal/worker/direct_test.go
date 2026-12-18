@@ -649,3 +649,24 @@ func TestTryDirectProcessing_PanicRecovery(t *testing.T) {
 		t.Fatal("TryDirectProcessing did not complete")
 	}
 }
+
+func TestDirectThroughput(t *testing.T) {
+	var index uint64
+	var launched bool
+	processor := &DirectProcessor{
+		Fleet:       &fleet.Manager{},
+		Config:      &config.Config{SubnetIDs: []string{"subnet-a"}},
+		SubnetIndex: &index,
+		CreateFleetFn: func(_ context.Context, spec *fleet.LaunchSpec) ([]string, error) {
+			launched = true
+			if spec.ThroughputMiBps != 250 || spec.StorageGiB != 0 {
+				t.Errorf("unexpected storage: %+v", spec)
+			}
+			return []string{compatibleInstanceID}, nil
+		},
+	}
+	job := &queue.JobMessage{OriginalLabel: "runs-fleet/throughput=250", ThroughputMiBps: 250}
+	if !processor.ProcessJobDirect(context.Background(), job) || !launched {
+		t.Fatal("direct launch failed")
+	}
+}

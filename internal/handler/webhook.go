@@ -76,17 +76,18 @@ func HandleWorkflowJobQueued(ctx context.Context, event *github.WorkflowJobEvent
 	}
 
 	msg := &queue.JobMessage{
-		JobID:         job.GetID(),
-		RunID:         runID,
-		Repo:          event.GetRepo().GetFullName(),
-		InstanceType:  jobConfig.InstanceType,
-		Pool:          jobConfig.Pool,
-		Spot:          jobConfig.Spot,
-		OriginalLabel: jobConfig.OriginalLabel,
-		Arch:          jobConfig.Arch,
-		InstanceTypes: jobConfig.InstanceTypes,
-		StorageGiB:    jobConfig.StorageGiB,
-		Traceparent:   tracing.InjectTraceContext(ctx),
+		JobID:           job.GetID(),
+		RunID:           runID,
+		Repo:            event.GetRepo().GetFullName(),
+		InstanceType:    jobConfig.InstanceType,
+		Pool:            jobConfig.Pool,
+		Spot:            jobConfig.Spot,
+		OriginalLabel:   jobConfig.OriginalLabel,
+		Arch:            jobConfig.Arch,
+		InstanceTypes:   jobConfig.InstanceTypes,
+		StorageGiB:      jobConfig.StorageGiB,
+		ThroughputMiBps: jobConfig.ThroughputMiBps,
+		Traceparent:     tracing.InjectTraceContext(ctx),
 		// Flexible spec for multi-spec pool matching
 		CPUMin:   jobConfig.CPUMin,
 		CPUMax:   jobConfig.CPUMax,
@@ -118,6 +119,7 @@ func HandleWorkflowJobQueued(ctx context.Context, event *github.WorkflowJobEvent
 		slog.Any("families", jobConfig.Families),
 		slog.Int("gen", jobConfig.Gen),
 		slog.Int("disk", jobConfig.StorageGiB),
+		slog.Int("throughput_mibps", jobConfig.ThroughputMiBps),
 		slog.Bool("spot", jobConfig.Spot),
 		slog.String(logging.KeyAliasLabel, jobConfig.AliasLabel),
 		slog.String("original_label", jobConfig.OriginalLabel))
